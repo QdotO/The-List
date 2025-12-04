@@ -5,14 +5,14 @@
 //  Created by Quincy Obeng on 12/4/25.
 //
 
-import SwiftUI
 import SwiftData
+import SwiftUI
 
 @main
 struct The_ListApp: App {
     var sharedModelContainer: ModelContainer = {
         let schema = Schema([
-            Item.self,
+            ListItem.self
         ])
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
 
