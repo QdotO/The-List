@@ -5,8 +5,36 @@
 //  Created by Quincy Obeng on 12/4/25.
 //
 
+import Combine
 import SwiftData
 import SwiftUI
+
+// MARK: - Keyboard Observer
+final class KeyboardObserver: ObservableObject {
+    @Published var keyboardHeight: CGFloat = 0
+    private var cancellables = Set<AnyCancellable>()
+
+    init() {
+        NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
+            .compactMap { notification in
+                (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height
+            }
+            .sink { [weak self] height in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    self?.keyboardHeight = height
+                }
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
+            .sink { [weak self] _ in
+                withAnimation(.easeOut(duration: 0.25)) {
+                    self?.keyboardHeight = 0
+                }
+            }
+            .store(in: &cancellables)
+    }
+}
 
 // MARK: - Neo-Brutalist Design System
 struct BrutalistTheme {
@@ -116,6 +144,7 @@ extension View {
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ListItem.createdAt, order: .reverse) private var items: [ListItem]
+    @StateObject private var keyboardObserver = KeyboardObserver()
 
     @State private var inputText: String = ""
     @State private var selectedCategory: ListCategory = .todo
@@ -143,19 +172,32 @@ struct ContentView: View {
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    // Brutalist Header
+                    // Header
                     headerView(safeAreaTop: geometry.safeAreaInsets.top)
 
                     // Main content
                     if items.isEmpty {
                         emptyStateView
+                            .onTapGesture {
+                                isInputFocused = false
+                            }
                     } else {
                         listView
+                            .onTapGesture {
+                                isInputFocused = false
+                            }
                     }
 
-                    // Input bar
+                    Spacer(minLength: 0)
+
+                    // Input bar with keyboard-aware padding
                     inputBarView
+                        .background(BrutalistTheme.background)
                 }
+                .padding(
+                    .bottom,
+                    keyboardObserver.keyboardHeight > 0
+                        ? keyboardObserver.keyboardHeight - geometry.safeAreaInsets.bottom : 0)
 
                 // Category picker overlay - at root level so it covers everything
                 if showingCategoryPicker {
@@ -163,8 +205,10 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
             }
-            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: showingCategoryPicker)
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: showingCategoryPicker)
+        .animation(.easeOut(duration: 0.25), value: keyboardObserver.keyboardHeight)
     }
 
     // MARK: - Brutalist Header
@@ -205,8 +249,8 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, BrutalistTheme.Spacing.lg)
-            .padding(.top, safeAreaTop + BrutalistTheme.Spacing.md)
-            .padding(.bottom, BrutalistTheme.Spacing.lg)
+            .padding(.top, safeAreaTop + BrutalistTheme.Spacing.xs)
+            .padding(.bottom, BrutalistTheme.Spacing.sm)
 
             // Action bar
             HStack(spacing: BrutalistTheme.Spacing.sm) {
