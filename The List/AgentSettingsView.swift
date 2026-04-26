@@ -12,6 +12,9 @@ struct AgentSettingsView: View {
     @State private var testMessage: String?
     @State private var testIsError: Bool = false
     @State private var isTesting: Bool = false
+    @State private var wolTestMessage: String?
+    @State private var wolTestIsError: Bool = false
+    @State private var isWolTesting: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -59,6 +62,37 @@ struct AgentSettingsView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
+
+                Section("Wake-on-LAN (Optional)") {
+                    TextField("https://relay.example.com:9107", text: $settings.wolRelayURL)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+
+                    SecureField("Relay Token", text: $settings.wolRelayToken)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.never)
+
+                    TextField("AA:BB:CC:DD:EE:FF", text: $settings.wolTargetMAC)
+                        .autocorrectionDisabled(true)
+                        .textInputAutocapitalization(.characters)
+
+                    Button {
+                        Task { await testWake() }
+                    } label: {
+                        HStack {
+                            Text("Test Wake")
+                            if isWolTesting { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(isWolTesting || !settings.isWolConfigured)
+
+                    if let wolTestMessage {
+                        Text(wolTestMessage)
+                            .font(.footnote)
+                            .foregroundColor(wolTestIsError ? .red : .green)
+                    }
+                }
             }
             .navigationTitle("Agent")
             .toolbar {
@@ -103,6 +137,20 @@ struct AgentSettingsView: View {
         } catch {
             testMessage = error.localizedDescription
             testIsError = true
+        }
+    }
+
+    private func testWake() async {
+        isWolTesting = true
+        defer { isWolTesting = false }
+        let client = AgentClient(settings: settings)
+        do {
+            try await client.wakeHost()
+            wolTestMessage = "Wake sent"
+            wolTestIsError = false
+        } catch {
+            wolTestMessage = error.localizedDescription
+            wolTestIsError = true
         }
     }
 }

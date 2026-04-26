@@ -2,6 +2,7 @@ import express from "express";
 import { config } from "./config.js";
 import { bearerAuth } from "./auth.js";
 import { tasksRouter } from "./routes/tasks.js";
+import { devicesRouter } from "./routes/devices.js";
 import { startDispatcher } from "./dispatcher.js";
 
 const app = express();
@@ -12,6 +13,7 @@ app.get("/healthz", (_req, res) => {
 });
 
 app.use("/tasks", bearerAuth, tasksRouter);
+app.use("/devices", bearerAuth, devicesRouter);
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error("[server] unhandled error:", err);

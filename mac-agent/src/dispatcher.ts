@@ -1,8 +1,9 @@
-import { db, type TaskRow, type TaskStatus } from "./db.js";
+import { db, type TaskRow, type TaskStatus, type DeviceRow } from "./db.js";
 import { getHandler, type HandlerContext } from "./handlers/index.js";
 import { runCli } from "./integrations/copilotCli.js";
 import { sendIMessage } from "./integrations/imessage.js";
 import { gatherRelated } from "./handlers/crossCategory.js";
+import { isApnsConfigured, sendPush } from "./integrations/apns.js";
 
 const POLL_INTERVAL_MS = 1500;
 
@@ -70,6 +71,40 @@ async function processOne(): Promise<void> {
 
   const finishedAt = new Date().toISOString();
   markDoneStmt.run(finalStatus, result, error, finishedAt, finishedAt, claimed.id);
+
+  // Fire-and-forget push notifications to all registered devices
+  if (isApnsConfigured()) {
+    const devices = db.prepare<[], DeviceRow>(`SELECT * FROM devices`).all();
+    if (devices.length > 0) {
+      const pushPayload =
+        finalStatus === "done"
+          ? {
+              aps: {
+                alert: {
+                  title: "✅ " + claimed.title.slice(0, 60),
+                  body: (result ?? "").slice(0, 100),
+                },
+                sound: "default",
+              },
+              taskId: claimed.id,
+            }
+          : {
+              aps: {
+                alert: {
+                  title: "❌ " + claimed.title.slice(0, 60),
+                  body: (error ?? "").slice(0, 100),
+                },
+                sound: "default",
+              },
+              taskId: claimed.id,
+            };
+      for (const device of devices) {
+        sendPush(device.device_token, pushPayload).catch((err: unknown) => {
+          console.error(`[dispatcher] push failed for ${device.device_token}:`, err);
+        });
+      }
+    }
+  }
 }
 
 async function tick(): Promise<void> {

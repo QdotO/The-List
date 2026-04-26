@@ -97,11 +97,31 @@ struct AgentClient {
     let baseURL: URL
     let bearerToken: String
     let session: URLSession
+    let wolRelayURL: URL?
+    let wolRelayToken: String?
+    let wolTargetMAC: String?
 
-    init(baseURL: URL, bearerToken: String, session: URLSession = .shared) {
+    init(baseURL: URL, bearerToken: String, session: URLSession = .shared,
+         wolRelayURL: URL? = nil, wolRelayToken: String? = nil, wolTargetMAC: String? = nil) {
         self.baseURL = baseURL
         self.bearerToken = bearerToken
         self.session = session
+        self.wolRelayURL = wolRelayURL
+        self.wolRelayToken = wolRelayToken
+        self.wolTargetMAC = wolTargetMAC
+    }
+
+    @MainActor
+    init(settings: AgentSettings) {
+        self.baseURL = settings.baseURL() ?? URL(string: "about:blank")!
+        self.bearerToken = settings.bearerToken
+        self.session = .shared
+        let rawWolURL = settings.wolRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.wolRelayURL = rawWolURL.isEmpty ? nil : URL(string: rawWolURL)
+        let rawWolToken = settings.wolRelayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.wolRelayToken = rawWolToken.isEmpty ? nil : rawWolToken
+        let rawMAC = settings.wolTargetMAC.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.wolTargetMAC = rawMAC.isEmpty ? nil : rawMAC
     }
 
     @MainActor
@@ -109,7 +129,17 @@ struct AgentClient {
         guard settings.isConfigured, let url = settings.baseURL() else {
             throw AgentClientError.notConfigured
         }
-        return AgentClient(baseURL: url, bearerToken: settings.bearerToken)
+        let rawWolURL = settings.wolRelayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wolURL = rawWolURL.isEmpty ? nil : URL(string: rawWolURL)
+        let rawWolToken = settings.wolRelayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawMAC = settings.wolTargetMAC.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AgentClient(
+            baseURL: url,
+            bearerToken: settings.bearerToken,
+            wolRelayURL: wolURL,
+            wolRelayToken: rawWolToken.isEmpty ? nil : rawWolToken,
+            wolTargetMAC: rawMAC.isEmpty ? nil : rawMAC
+        )
     }
 
     private func request(path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil, authorize: Bool = true) throws -> URLRequest {
@@ -194,6 +224,54 @@ struct AgentClient {
 
     func pingAuthorized() async throws {
         _ = try await fetchUpdates(since: Date().addingTimeInterval(-60))
+    }
+
+    // MARK: Device Registration
+
+    func registerDevice(token: Data) async {
+        let hexString = token.map { String(format: "%02x", $0) }.joined()
+        struct DeviceBody: Encodable { let deviceToken: String }
+        guard let body = try? JSONEncoder().encode(DeviceBody(deviceToken: hexString)) else { return }
+        guard let url = URLComponents(url: baseURL.appendingPathComponent("devices"), resolvingAgainstBaseURL: false)?.url else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        do {
+            let (_, response) = try await session.data(for: req)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                print("[APNs] registerDevice HTTP \(http.statusCode)")
+            }
+        } catch {
+            print("[APNs] registerDevice error: \(error)")
+        }
+    }
+
+    // MARK: Wake-on-LAN
+
+    func wakeHost() async throws {
+        guard let wolURL = wolRelayURL,
+              let wolToken = wolRelayToken,
+              let mac = wolTargetMAC else {
+            throw AgentClientError.notConfigured
+        }
+        struct WakeBody: Encodable { let mac: String }
+        let body = try JSONEncoder().encode(WakeBody(mac: mac))
+        var req = URLRequest(url: wolURL.appendingPathComponent("wake"))
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(wolToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        let (_, response): (Data, URLResponse)
+        do {
+            (_, response) = try await session.data(for: req)
+        } catch {
+            throw AgentClientError.transport(error)
+        }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw AgentClientError.http(status: (response as? HTTPURLResponse)?.statusCode ?? -1, body: nil)
+        }
     }
 }
 

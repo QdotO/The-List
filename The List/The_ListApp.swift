@@ -8,9 +8,12 @@
 import Foundation
 import SwiftData
 import SwiftUI
+import UIKit
 
 @main
 struct The_ListApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+
     var sharedModelContainer: ModelContainer = {
         let schema = Schema([
             ListItem.self
@@ -48,10 +51,12 @@ struct The_ListApp: App {
             ContentView()
                 .environmentObject(agentSettings)
                 .task {
+                    AppDelegate.settings = agentSettings
                     if syncService == nil {
                         let container = sharedModelContainer
                         let svc = AgentSyncService(settings: agentSettings) { container }
                         syncService = svc
+                        AppDelegate.syncService = svc
                         await svc.start()
                     }
                 }
@@ -65,6 +70,7 @@ struct The_ListApp: App {
                         }
                     }
                 }
+                .onAppear { UIApplication.shared.registerForRemoteNotifications() }
         }
         .modelContainer(sharedModelContainer)
     }

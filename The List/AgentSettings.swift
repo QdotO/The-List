@@ -3,6 +3,7 @@
 //  The List
 //
 
+import Combine
 import Foundation
 import Security
 import SwiftUI
@@ -53,6 +54,9 @@ private enum AgentDefaults {
     static let enabledKey = "agent.enabled"
     static let cursorKey = "agent.lastSyncCursor"
     static let bearerAccount = "bearerToken"
+    static let wolRelayURLKey = "wolRelayURL"
+    static let wolTargetMACKey = "wolTargetMAC"
+    static let wolRelayTokenAccount = "wolRelayToken"
 
     static var store: UserDefaults {
         UserDefaults(suiteName: "group.com.quincy.shared") ?? .standard
@@ -74,11 +78,32 @@ final class AgentSettings: ObservableObject {
         didSet { AgentDefaults.store.set(enabled, forKey: AgentDefaults.enabledKey) }
     }
 
+    @Published var wolRelayURL: String {
+        didSet { AgentDefaults.store.set(wolRelayURL, forKey: AgentDefaults.wolRelayURLKey) }
+    }
+
+    @Published var wolRelayToken: String {
+        didSet { KeychainStore.set(wolRelayToken, account: AgentDefaults.wolRelayTokenAccount) }
+    }
+
+    @Published var wolTargetMAC: String {
+        didSet { AgentDefaults.store.set(wolTargetMAC, forKey: AgentDefaults.wolTargetMACKey) }
+    }
+
     init() {
         let d = AgentDefaults.store
         self.serverURL = d.string(forKey: AgentDefaults.urlKey) ?? ""
         self.enabled = d.bool(forKey: AgentDefaults.enabledKey)
         self.bearerToken = KeychainStore.get(account: AgentDefaults.bearerAccount)
+        self.wolRelayURL = d.string(forKey: AgentDefaults.wolRelayURLKey) ?? ""
+        self.wolTargetMAC = d.string(forKey: AgentDefaults.wolTargetMACKey) ?? ""
+        self.wolRelayToken = KeychainStore.get(account: AgentDefaults.wolRelayTokenAccount)
+    }
+
+    var isWolConfigured: Bool {
+        !wolRelayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !wolRelayToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        !wolTargetMAC.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var isConfigured: Bool {

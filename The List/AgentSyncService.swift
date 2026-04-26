@@ -71,6 +71,21 @@ actor AgentSyncService {
                 item.agentUpdatedAt = task.updatedAt ?? Date()
                 item.agentResult = task.result
                 item.agentError = task.error
+            } catch AgentClientError.transport(_) {
+                // Network error: attempt WoL wake and retry once after 8 s.
+                try? await client.wakeHost()
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                do {
+                    let task = try await client.submit(item)
+                    item.agentTaskId = task.id
+                    item.agentStatus = AgentStatus(rawValue: task.status) ?? .queued
+                    item.agentSubmittedAt = task.submittedAt ?? Date()
+                    item.agentUpdatedAt = task.updatedAt ?? Date()
+                    item.agentResult = task.result
+                    item.agentError = task.error
+                } catch {
+                    continue
+                }
             } catch {
                 // Leave the item in `.none` so we retry on the next tick.
                 continue

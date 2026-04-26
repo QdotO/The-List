@@ -42,4 +42,9 @@ export const config = {
   dataDir: resolve(process.env.THELIST_AGENT_DATA_DIR ?? "./data"),
   imessageTo: process.env.THELIST_AGENT_IMESSAGE_TO ?? "",
   cliBin: process.env.THELIST_AGENT_CLI_BIN ?? "",
+  apnsKeyPath:  process.env.APNS_KEY_PATH  ?? "",
+  apnsKeyId:    process.env.APNS_KEY_ID    ?? "",
+  apnsTeamId:   process.env.APNS_TEAM_ID   ?? "",
+  apnsBundleId: process.env.APNS_BUNDLE_ID ?? "",
+  apnsEnv:      (process.env.APNS_ENV ?? "development") as "development" | "production",
 } as const;

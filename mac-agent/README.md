@@ -155,6 +155,50 @@ non-zero exit, so a clean `launchctl bootout` won't fight you.
 | `runCli` errors with "CLI not configured" | Set `THELIST_AGENT_CLI_BIN` in `.env` (e.g. `copilot` or `claude`). Reload.      |
 | Phone can't reach the Mac              | Confirm both devices show in `tailscale status`; try the IP directly.               |
 
+## APNs push notifications
+
+Add the following to `.env` after running `npm run init-token`:
+
+```
+APNS_KEY_PATH=/Users/you/Documents/Apple Developer/AuthKey_XXXXXXXXXX.p8
+APNS_KEY_ID=XXXXXXXXXX
+APNS_TEAM_ID=XXXXXXXXXX
+APNS_BUNDLE_ID=com.quincy.The-List
+APNS_ENV=development       # use "production" for App Store / TestFlight builds
+```
+
+The dispatcher will automatically push to all registered device tokens when
+a task transitions to `done` or `failed`. Device tokens are registered by
+the iOS app (see `POST /devices` above) and stored in the `devices` SQLite
+table.
+
+**In Xcode** (one-time step): Select **The List** target → **Signing &
+Capabilities** → **+ Capability** → **Push Notifications**. This wires the
+`aps-environment = development` entitlement (already in `.entitlements`)
+to your provisioning profile.
+
+## Wake-on-LAN
+
+See `mac-wol-relay/README.md` for full setup. In short:
+
+1. On your **primary Mac** (the one to wake): System Settings → Battery →
+   Options → enable **Wake for network access**.
+2. Find its MAC address: `networksetup -listallhardwareports`.
+3. On your **relay Mac** (always-on, on the same LAN + Tailscale):
+   ```bash
+   cd mac-wol-relay
+   npm install && npm run init-token
+   # edit .env (WOL_RELAY_PORT, WOL_RELAY_BROADCASTS to your subnet broadcast)
+   ./launchd/install.sh
+   ```
+4. In The List iOS app Settings → Wake-on-LAN section, enter:
+   - Relay URL: `http://<relay-mac-tailscale-name>:8788`
+   - Relay Token: from `mac-wol-relay/.env`
+   - Target MAC: primary Mac's MAC address
+
+When the primary Mac is unreachable, the iOS app will fire a WoL wake, wait
+8 seconds, and retry the task submission automatically.
+
 ## Roadmap
 
 - [x] HTTP service skeleton with auth + SQLite queue
@@ -163,5 +207,5 @@ non-zero exit, so a clean `launchctl bootout` won't fight you.
 - [x] iMessage integration
 - [x] Cross-category reasoning handler
 - [x] LaunchAgent install script
-- [ ] APNs push so the phone gets status updates without polling
-- [ ] Wake-on-LAN trigger so a sleeping Mac picks up new tasks
+- [x] APNs push notifications
+- [x] Wake-on-LAN via relay Mac
