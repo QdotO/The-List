@@ -66,7 +66,7 @@ function parseLimit(value: unknown): number {
   const raw = Array.isArray(value) ? value[0] : value;
   const parsed = typeof raw === "string" ? Number(raw) : NaN;
   if (!Number.isFinite(parsed)) return 25;
-  return Math.max(1, Math.min(100, Math.trunc(parsed)));
+  return Math.max(1, Math.min(500, Math.trunc(parsed)));
 }
 
 function parseBoolean(value: unknown): boolean {
