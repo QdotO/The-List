@@ -19,6 +19,7 @@ final class KeyboardObserver: ObservableObject {
             .compactMap { notification in
                 (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height
             }
+            .receive(on: DispatchQueue.main)  // Ensure main thread for SwiftUI state updates
             .sink { [weak self] height in
                 withAnimation(.easeOut(duration: 0.25)) {
                     self?.keyboardHeight = height
@@ -27,6 +28,7 @@ final class KeyboardObserver: ObservableObject {
             .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
+            .receive(on: DispatchQueue.main)  // Ensure main thread for SwiftUI state updates
             .sink { [weak self] _ in
                 withAnimation(.easeOut(duration: 0.25)) {
                     self?.keyboardHeight = 0
@@ -150,6 +152,8 @@ struct ContentView: View {
     @State private var selectedCategory: ListCategory = .todo
     @State private var showCompletedItems = false
     @State private var showingCategoryPicker = false
+    @State private var showingAgentSettings = false
+    @State private var detailItem: ListItem?
     @FocusState private var isInputFocused: Bool
 
     var activeItems: [ListItem] {
@@ -178,11 +182,17 @@ struct ContentView: View {
                     // Main content
                     if items.isEmpty {
                         emptyStateView
+                            .contentShape(Rectangle())
                             .onTapGesture {
                                 isInputFocused = false
                             }
                     } else {
                         listView
+                            .simultaneousGesture(
+                                TapGesture().onEnded { _ in
+                                    // Only dismiss keyboard, don't block other gestures
+                                }
+                            )
                             .onTapGesture {
                                 isInputFocused = false
                             }
@@ -194,10 +204,12 @@ struct ContentView: View {
                     inputBarView
                         .background(BrutalistTheme.background)
                 }
+                // Keyboard-aware padding - properly positions input above keyboard on physical devices
                 .padding(
                     .bottom,
                     keyboardObserver.keyboardHeight > 0
-                        ? keyboardObserver.keyboardHeight - geometry.safeAreaInsets.bottom : 0)
+                        ? max(0, keyboardObserver.keyboardHeight - geometry.safeAreaInsets.bottom) : 0)
+                .animation(.easeOut(duration: 0.25), value: keyboardObserver.keyboardHeight)
 
                 // Category picker overlay - at root level so it covers everything
                 if showingCategoryPicker {
@@ -205,10 +217,16 @@ struct ContentView: View {
                         .transition(.opacity)
                 }
             }
-            .ignoresSafeArea(.keyboard, edges: .bottom)
+            // REMOVED: .ignoresSafeArea(.keyboard, edges: .bottom) - was conflicting with manual keyboard padding
         }
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: showingCategoryPicker)
         .animation(.easeOut(duration: 0.25), value: keyboardObserver.keyboardHeight)
+        .sheet(isPresented: $showingAgentSettings) {
+            AgentSettingsView()
+        }
+        .sheet(item: $detailItem) { item in
+            AgentItemDetailView(item: item)
+        }
     }
 
     // MARK: - Brutalist Header
@@ -247,6 +265,20 @@ struct ContentView: View {
                         .tracking(2)
                         .foregroundColor(BrutalistTheme.inkTertiary)
                 }
+
+                Button {
+                    showingAgentSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(BrutalistTheme.ink)
+                        .frame(width: 36, height: 36)
+                        .background(BrutalistTheme.surface)
+                        .overlay(Rectangle().stroke(BrutalistTheme.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Agent settings")
+                .padding(.leading, BrutalistTheme.Spacing.sm)
             }
             .padding(.horizontal, BrutalistTheme.Spacing.lg)
             .padding(.top, safeAreaTop + BrutalistTheme.Spacing.xs)
@@ -404,6 +436,8 @@ struct ContentView: View {
                     toggleComplete(item)
                 } onDelete: {
                     deleteItem(item)
+                } onTap: {
+                    detailItem = item
                 }
             }
         }
@@ -450,6 +484,8 @@ struct ContentView: View {
                     toggleComplete(item)
                 } onDelete: {
                     deleteItem(item)
+                } onTap: {
+                    detailItem = item
                 }
             }
         }
@@ -462,50 +498,47 @@ struct ContentView: View {
                 .fill(BrutalistTheme.ink)
                 .frame(height: 2)
 
-            VStack(spacing: BrutalistTheme.Spacing.sm) {
-                // Category selector - now inline above input
-                HStack {
-                    Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            showingCategoryPicker.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: BrutalistTheme.Spacing.sm) {
-                            Rectangle()
-                                .fill(selectedCategory.brutalistColor)
-                                .frame(width: 3, height: 12)
-
-                            Text("Adding to")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(BrutalistTheme.inkTertiary)
-
-                            Text(selectedCategory.rawValue.uppercased())
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .tracking(0.5)
-                                .foregroundColor(BrutalistTheme.ink)
-
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(BrutalistTheme.inkTertiary)
-                        }
+            // Single integrated input row
+            HStack(alignment: .bottom, spacing: BrutalistTheme.Spacing.sm) {
+                // Category indicator - compact pill
+                Button {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        showingCategoryPicker.toggle()
                     }
-                    .buttonStyle(.plain)
-
-                    Spacer()
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(selectedCategory.brutalistColor)
+                            .frame(width: 8, height: 8)
+                        
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(BrutalistTheme.inkSecondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .background(BrutalistTheme.surface)
+                    .overlay(
+                        Rectangle()
+                            .stroke(BrutalistTheme.border, lineWidth: 1)
+                    )
                 }
+                .buttonStyle(.plain)
 
-                // Input row - now with more space
-                HStack(spacing: BrutalistTheme.Spacing.md) {
-                    // Text input - takes full width
+                // Text input - clean and minimal
+                VStack(alignment: .trailing, spacing: 4) {
                     TextField(
                         "", text: $inputText,
-                        prompt: Text("What do you need to remember?")
-                            .foregroundColor(BrutalistTheme.inkTertiary)
+                        prompt: Text("Add to \(selectedCategory.rawValue.lowercased())...")
+                            .foregroundColor(BrutalistTheme.inkTertiary),
+                        axis: .vertical
                     )
-                    .font(.system(size: 17, weight: .regular, design: .default))
+                    .font(.system(size: 16, weight: .regular, design: .default))
                     .foregroundColor(BrutalistTheme.ink)
-                    .padding(.horizontal, BrutalistTheme.Spacing.lg)
-                    .padding(.vertical, BrutalistTheme.Spacing.md + 4)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, BrutalistTheme.Spacing.md)
+                    .padding(.vertical, BrutalistTheme.Spacing.sm + 2)
                     .background(BrutalistTheme.surface)
                     .overlay(
                         Rectangle()
@@ -514,6 +547,7 @@ struct ContentView: View {
                                 lineWidth: isInputFocused ? 2 : 1)
                     )
                     .focused($isInputFocused)
+                    .submitLabel(.send)
                     .onSubmit {
                         addItemFromInput()
                     }
@@ -522,41 +556,51 @@ struct ContentView: View {
                             inputText = String(newValue.prefix(500))
                         }
                     }
-
-                    // Add button
-                    Button {
-                        addItemFromInput()
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 18, weight: .bold))
+                    
+                    // Inline character count - only when actively typing with content
+                    if isInputFocused && inputText.count > 50 {
+                        Text("\(inputText.count)/500")
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
                             .foregroundColor(
-                                inputText.isEmpty ? BrutalistTheme.inkTertiary : .white
+                                inputText.count > 450 ? BrutalistTheme.warning : BrutalistTheme.inkTertiary
                             )
-                            .frame(width: 50, height: 50)
-                            .background(
-                                inputText.isEmpty ? BrutalistTheme.surface : BrutalistTheme.ink
-                            )
-                            .overlay(
-                                Rectangle()
-                                    .stroke(
-                                        inputText.isEmpty ? BrutalistTheme.border : .clear,
-                                        lineWidth: 1)
-                            )
-                            .shadow(
-                                color: inputText.isEmpty ? .clear : BrutalistTheme.shadowMedium,
-                                radius: 0,
-                                x: 0,
-                                y: 4
-                            )
+                            .padding(.trailing, 4)
+                            .transition(.opacity.combined(with: .scale(scale: 0.8)))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(inputText.isEmpty)
-                    .animation(.easeOut(duration: 0.2), value: inputText.isEmpty)
                 }
+
+                // Submit button
+                Button {
+                    addItemFromInput()
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundColor(
+                            inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty 
+                                ? BrutalistTheme.inkTertiary 
+                                : .white
+                        )
+                        .frame(width: 40, height: 40)
+                        .background(
+                            inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty 
+                                ? BrutalistTheme.surface 
+                                : BrutalistTheme.ink
+                        )
+                        .overlay(
+                            Rectangle()
+                                .stroke(
+                                    inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty 
+                                        ? BrutalistTheme.border 
+                                        : .clear,
+                                    lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .animation(.easeOut(duration: 0.15), value: inputText.isEmpty)
             }
-            .padding(.horizontal, BrutalistTheme.Spacing.lg)
-            .padding(.top, BrutalistTheme.Spacing.md)
-            .padding(.bottom, BrutalistTheme.Spacing.lg)
+            .padding(.horizontal, BrutalistTheme.Spacing.md)
+            .padding(.vertical, BrutalistTheme.Spacing.sm + 4)
             .background(BrutalistTheme.background)
         }
     }
@@ -681,6 +725,9 @@ struct ContentView: View {
             inputText = ""
         }
 
+        // Dismiss keyboard after adding item
+        isInputFocused = false
+
         let generator = UIImpactFeedbackGenerator(style: .rigid)
         generator.impactOccurred()
     }
@@ -725,11 +772,20 @@ struct ContentView: View {
 
         if lowercased.contains("today") {
             result.expirationType = .today
-            result.expirationDate = Calendar.current.date(
-                bySettingHour: 23, minute: 59, second: 59, of: Date())
+            // Safely handle optional date - fallback to end of current day
+            if let todayEnd = Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: Date()) {
+                result.expirationDate = todayEnd
+            } else {
+                result.expirationDate = Date()
+            }
         } else if lowercased.contains("this week") || lowercased.contains("soon") {
             result.expirationType = .thisWeek
-            result.expirationDate = Calendar.current.date(byAdding: .day, value: 7, to: Date())
+            // Safely handle optional date - fallback to 7 days from now
+            if let weekFromNow = Calendar.current.date(byAdding: .day, value: 7, to: Date()) {
+                result.expirationDate = weekFromNow
+            } else {
+                result.expirationDate = Date()
+            }
         }
 
         return result
@@ -781,6 +837,7 @@ struct BrutalistListItemRow: View {
     let item: ListItem
     let onToggle: () -> Void
     let onDelete: () -> Void
+    var onTap: (() -> Void)? = nil
 
     @State private var isPressed = false
     @State private var showDeleteConfirm = false
@@ -812,6 +869,8 @@ struct BrutalistListItemRow: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(item.isCompleted ? "Mark as incomplete" : "Mark as complete")
+            .accessibilityHint("Double tap to toggle completion status")
 
             // Content
             VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.xs) {
@@ -868,6 +927,15 @@ struct BrutalistListItemRow: View {
 
             Spacer(minLength: BrutalistTheme.Spacing.md)
 
+            // Agent status badge
+            if item.agentStatus != .none {
+                Image(systemName: item.agentStatus.icon)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(agentStatusColor(item.agentStatus))
+                    .frame(width: 24, height: 24)
+                    .accessibilityLabel("Agent status: \(item.agentStatus.label)")
+            }
+
             // Delete button
             Button(action: onDelete) {
                 Image(systemName: "xmark")
@@ -877,6 +945,8 @@ struct BrutalistListItemRow: View {
                     .background(BrutalistTheme.background)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Delete item")
+            .accessibilityHint("Double tap to remove this item from the list")
         }
         .padding(.horizontal, BrutalistTheme.Spacing.lg)
         .padding(.vertical, BrutalistTheme.Spacing.md)
@@ -896,6 +966,20 @@ struct BrutalistListItemRow: View {
                 .padding(.horizontal, -1)
         )
         .contentShape(Rectangle())
+        .onTapGesture {
+            onTap?()
+        }
+    }
+
+    private func agentStatusColor(_ s: AgentStatus) -> Color {
+        switch s {
+        case .none: return .gray
+        case .queued: return .blue
+        case .running: return .orange
+        case .done: return .green
+        case .failed: return .red
+        case .cancelled: return .gray
+        }
     }
 
     private func expirationText(_ date: Date) -> String {
@@ -912,4 +996,66 @@ struct BrutalistListItemRow: View {
 #Preview {
     ContentView()
         .modelContainer(for: ListItem.self, inMemory: true)
+        .environmentObject(AgentSettings())
+}
+
+// MARK: - Agent Item Detail View
+struct AgentItemDetailView: View {
+    let item: ListItem
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Item") {
+                    LabeledContent("Title", value: item.title)
+                    if !item.notes.isEmpty {
+                        LabeledContent("Notes", value: item.notes)
+                    }
+                    LabeledContent("Category", value: item.category.rawValue)
+                    LabeledContent("Priority", value: item.priority.label)
+                }
+
+                Section("Agent") {
+                    HStack {
+                        Image(systemName: item.agentStatus.icon)
+                        Text(item.agentStatus.label)
+                    }
+                    if let id = item.agentTaskId {
+                        LabeledContent("Task ID", value: id)
+                            .font(.footnote.monospaced())
+                    }
+                    if let submitted = item.agentSubmittedAt {
+                        LabeledContent("Submitted", value: submitted.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    if let updated = item.agentUpdatedAt {
+                        LabeledContent("Updated", value: updated.formatted(date: .abbreviated, time: .shortened))
+                    }
+                }
+
+                if let result = item.agentResult, !result.isEmpty {
+                    Section("Result") {
+                        Text(result)
+                            .font(.body.monospaced())
+                            .textSelection(.enabled)
+                    }
+                }
+
+                if let err = item.agentError, !err.isEmpty {
+                    Section("Error") {
+                        Text(err)
+                            .font(.body.monospaced())
+                            .foregroundColor(.red)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .navigationTitle("Details")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
 }

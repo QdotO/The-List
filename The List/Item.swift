@@ -76,6 +76,38 @@ enum ExpirationType: String, Codable, CaseIterable {
     case custom = "Custom"
 }
 
+// MARK: - Agent Status
+enum AgentStatus: String, Codable, CaseIterable {
+    case none
+    case queued
+    case running
+    case done
+    case failed
+    case cancelled
+
+    var label: String {
+        switch self {
+        case .none: return "Not Submitted"
+        case .queued: return "Queued"
+        case .running: return "Running"
+        case .done: return "Done"
+        case .failed: return "Failed"
+        case .cancelled: return "Cancelled"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .none: return "circle.dashed"
+        case .queued: return "clock"
+        case .running: return "gearshape.2.fill"
+        case .done: return "checkmark.seal.fill"
+        case .failed: return "exclamationmark.triangle.fill"
+        case .cancelled: return "slash.circle"
+        }
+    }
+}
+
 // MARK: - ListItem Model
 @Model
 final class ListItem {
@@ -88,6 +120,14 @@ final class ListItem {
     var isCompleted: Bool
     var createdAt: Date
     var completedAt: Date?
+
+    // Agent integration fields (added with lightweight migration; all optional/defaulted)
+    var agentTaskId: String?
+    var agentStatusRaw: String = AgentStatus.none.rawValue
+    var agentResult: String?
+    var agentError: String?
+    var agentSubmittedAt: Date?
+    var agentUpdatedAt: Date?
 
     var category: ListCategory {
         get { ListCategory(rawValue: categoryRaw) ?? .todo }
@@ -102,6 +142,11 @@ final class ListItem {
     var expirationType: ExpirationType {
         get { ExpirationType(rawValue: expirationTypeRaw) ?? .none }
         set { expirationTypeRaw = newValue.rawValue }
+    }
+
+    var agentStatus: AgentStatus {
+        get { AgentStatus(rawValue: agentStatusRaw) ?? .none }
+        set { agentStatusRaw = newValue.rawValue }
     }
 
     var isExpired: Bool {
@@ -141,6 +186,12 @@ final class ListItem {
         self.isCompleted = false
         self.createdAt = Date()
         self.completedAt = nil
+        self.agentTaskId = nil
+        self.agentStatusRaw = AgentStatus.none.rawValue
+        self.agentResult = nil
+        self.agentError = nil
+        self.agentSubmittedAt = nil
+        self.agentUpdatedAt = nil
     }
 
     func markComplete() {
