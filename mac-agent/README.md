@@ -29,13 +29,14 @@ Find that hostname with `tailscale status` on the Mac.
 
 All `/tasks` endpoints require `Authorization: Bearer <token>`.
 
-| Method | Path             | Description                                       |
-|--------|------------------|---------------------------------------------------|
-| GET    | `/healthz`       | Liveness check (no auth).                         |
-| POST   | `/tasks`         | Enqueue a new task.                               |
-| GET    | `/tasks`         | List tasks. `?since=<iso>` for incremental sync.  |
-| GET    | `/tasks/:id`     | Fetch a single task.                              |
-| PATCH  | `/tasks/:id`     | Update status / result / error (used by handlers).|
+| Method | Path                           | Description                                       |
+|--------|--------------------------------|---------------------------------------------------|
+| GET    | `/healthz`                     | Liveness check (no auth).                         |
+| POST   | `/tasks`                       | Enqueue a new task.                               |
+| GET    | `/tasks`                       | List tasks. `?since=<iso>` for incremental sync.  |
+| GET    | `/tasks/:id`                   | Fetch a single task.                              |
+| PATCH  | `/tasks/:id`                   | Update status / result / error (used by handlers).|
+| GET    | `/chief-of-staff/brief`        | Chief-of-Staff summary and browser-action candidates. |
 
 ### Task object
 
@@ -57,6 +58,62 @@ All `/tasks` endpoints require `Authorization: Bearer <token>`.
   "finishedAt": null
 }
 ```
+
+## Chief of Staff integration
+
+The Chief of Staff Codex thread can read the list through:
+
+```bash
+curl -H "Authorization: Bearer $THELIST_AGENT_TOKEN" \
+  http://<your-mac-tailscale-name>.<tailnet>.ts.net:8787/chief-of-staff/brief
+```
+
+The response is tuned for agent use:
+
+```jsonc
+{
+  "generatedAt": "2026-06-17T00:00:00.000Z",
+  "summary": {
+    "totalTracked": 12,
+    "open": 3,
+    "actionCandidates": 2,
+    "byStatus": { "queued": 2, "running": 1, "done": 9 }
+  },
+  "openTasks": [
+    {
+      "id": "uuid",
+      "title": "Order groceries",
+      "category": "Grocery",
+      "status": "queued",
+      "suggestedChiefAction": "Use browser to build a cart from task details, then stop before checkout or purchase."
+    }
+  ],
+  "actionCandidates": [],
+  "recentCompleted": [],
+  "safetyRules": [
+    "Never submit purchases, payments, forms, messages, or destructive account changes without explicit user confirmation.",
+    "Use browser actions only for concrete next steps linked to a listed task.",
+    "Report exact tab/site state and stop when credentials, payment, or final submission is reached."
+  ]
+}
+```
+
+Suggested prompt to paste into the Chief of Staff thread:
+
+```text
+Use The List Mac agent as one source of live goals. When I ask for a daily scan or task help, call:
+GET http://<mac-tailnet-host>:8787/chief-of-staff/brief
+with Authorization: Bearer <THELIST_AGENT_TOKEN>.
+
+Use `openTasks` to understand what I am trying to move forward. Use `actionCandidates` to decide where browser work can help. You may use Chrome/browser only for concrete next steps tied to a listed task. Do not submit purchases, payments, forms, messages, or destructive account changes without my explicit confirmation.
+```
+
+Optional query parameters:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `limit`   | `25`    | Max open/completed rows returned, 1-100. |
+| `includeDone` | `false` | Include done tasks in `openTasks`; useful for full audits. |
 
 ## Dispatcher
 
