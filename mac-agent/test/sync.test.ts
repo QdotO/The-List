@@ -8,10 +8,16 @@ process.env.THELIST_AGENT_TOKEN = "test-token";
 const dataDir = mkdtempSync(join(tmpdir(), "thelist-agent-test-"));
 process.env.THELIST_AGENT_DATA_DIR = dataDir;
 
-const [{ db }, { createTaskFromInput, listTasksFromInput, patchTaskFromInput }, { buildChiefBrief }] = await Promise.all([
+const [
+  { db },
+  { createTaskFromInput, listTaskPageFromInput, listTasksFromInput, patchTaskFromInput },
+  { buildChiefBrief },
+  { finalizeRunningTask },
+] = await Promise.all([
   import("../src/db.js"),
   import("../src/routes/tasks.js"),
   import("../src/routes/chiefOfStaff.js"),
+  import("../src/dispatcher.js"),
 ]);
 
 type CountRow = { count: number };
@@ -128,6 +134,60 @@ test("deleted app create is cancelled and mirrored as deleted", async () => {
   assert.equal(created.task.appStatus, "deleted");
 });
 
+test("deleted app status cancels running task and blocks dispatcher overwrite", async () => {
+  const created = createTaskFromInput({
+    clientId: "listitem-delete-running",
+    title: "Stop running task",
+    notes: "",
+    category: "To-Do",
+    priority: 1,
+    appStatus: "active",
+  });
+  patchTaskFromInput(created.task.id, { status: "running" });
+
+  const deleted = patchTaskFromInput(created.task.id, { appStatus: "deleted" });
+  const didFinalize = finalizeRunningTask(
+    created.task.id,
+    "done",
+    "completed after app delete",
+    null,
+    "2026-06-18T12:00:02.000Z"
+  );
+  const row = db
+    .prepare<[string], { status: string; app_status: string; result: string | null }>(
+      "SELECT status, app_status, result FROM tasks WHERE id = ?"
+    )
+    .get(created.task.id)!;
+
+  assert.equal(deleted?.status, "cancelled");
+  assert.equal(deleted?.appStatus, "deleted");
+  assert.equal(didFinalize, false);
+  assert.deepEqual(row, {
+    status: "cancelled",
+    app_status: "deleted",
+    result: null,
+  });
+});
+
+test("deleted app status wins over explicit queued status", async () => {
+  const created = createTaskFromInput({
+    clientId: "listitem-explicit-queued-delete",
+    title: "Do not run deleted work",
+    notes: "",
+    category: "To-Do",
+    priority: 1,
+    appStatus: "active",
+  });
+
+  const deleted = patchTaskFromInput(created.task.id, {
+    status: "queued",
+    appStatus: "deleted",
+  });
+
+  assert.equal(deleted?.status, "cancelled");
+  assert.equal(deleted?.appStatus, "deleted");
+});
+
 test("reopened cancelled or done clientId creates replacement task", async () => {
   const cancelled = createTaskFromInput({
     clientId: "listitem-reopen-cancelled",
@@ -187,6 +247,70 @@ test("incremental list uses cursor id to include same-timestamp rows after curso
   const updates = listTasksFromInput({ since: ts, sinceId: "task-a" });
 
   assert.deepEqual(updates.map((task: { id: string }) => task.id), ["task-b", "task-c"]);
+});
+
+test("first sync page starts oldest and advances with next cursor", async () => {
+  const insert = db.prepare(`
+    INSERT INTO tasks (id, client_id, title, notes, category, priority,
+                       expiration_date, app_status, app_updated_at, status,
+                       submitted_at, updated_at)
+    VALUES (@id, @client_id, @title, '', 'To-Do', 1, NULL, 'active',
+            @ts, 'queued', @ts, @ts)
+  `);
+  insert.run({
+    id: "newer",
+    client_id: "newer",
+    title: "newer",
+    ts: "2026-06-18T12:00:00.000Z",
+  });
+  insert.run({
+    id: "older",
+    client_id: "older",
+    title: "older",
+    ts: "2026-06-18T11:00:00.000Z",
+  });
+
+  const first = listTaskPageFromInput({ limit: 1 });
+  const second = listTaskPageFromInput({
+    since: first.nextSince,
+    afterId: first.nextAfterId,
+    limit: 1,
+  });
+
+  assert.deepEqual(first.tasks.map((task: { id: string }) => task.id), ["older"]);
+  assert.equal(first.nextSince, "2026-06-18T11:00:00.000Z");
+  assert.equal(first.nextAfterId, "older");
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(second.tasks.map((task: { id: string }) => task.id), ["newer"]);
+});
+
+test("same-timestamp page exposes cursor metadata beyond page limit", async () => {
+  const ts = "2026-06-18T12:00:00.000Z";
+  const insert = db.prepare(`
+    INSERT INTO tasks (id, client_id, title, notes, category, priority,
+                       expiration_date, app_status, app_updated_at, status,
+                       submitted_at, updated_at)
+    VALUES (@id, @client_id, @title, '', 'To-Do', 1, NULL, 'active',
+            @ts, 'queued', @ts, @ts)
+  `);
+  for (let index = 0; index < 501; index += 1) {
+    const id = `task-${String(index).padStart(3, "0")}`;
+    insert.run({ id, client_id: id, title: id, ts });
+  }
+
+  const first = listTaskPageFromInput({ since: ts, limit: 500 });
+  const second = listTaskPageFromInput({
+    since: first.nextSince,
+    afterId: first.nextAfterId,
+    limit: 500,
+  });
+
+  assert.equal(first.tasks.length, 500);
+  assert.equal(first.nextSince, ts);
+  assert.equal(first.nextAfterId, "task-499");
+  assert.equal(first.hasMore, true);
+  assert.deepEqual(second.tasks.map((task: { id: string }) => task.id), ["task-500"]);
+  assert.equal(second.hasMore, false);
 });
 
 test("Chief brief uses app active mirror instead of failed queue history", async () => {

@@ -10,6 +10,7 @@ const POLL_INTERVAL_MS = 1500;
 const claimStmt = db.prepare<[], TaskRow>(
   `SELECT * FROM tasks
      WHERE status = 'queued'
+       AND app_status NOT IN ('completed', 'deleted')
      ORDER BY priority DESC, submitted_at ASC
      LIMIT 1`
 );
@@ -17,17 +18,31 @@ const claimStmt = db.prepare<[], TaskRow>(
 const markRunningStmt = db.prepare(
   `UPDATE tasks
      SET status = 'running', started_at = ?, updated_at = ?
-     WHERE id = ? AND status = 'queued'`
+     WHERE id = ?
+       AND status = 'queued'
+       AND app_status NOT IN ('completed', 'deleted')`
 );
 
 const markDoneStmt = db.prepare(
   `UPDATE tasks
      SET status = ?, result = ?, error = ?, finished_at = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ?
+       AND status = 'running'
+       AND app_status NOT IN ('completed', 'deleted')`
 );
 
 let inFlight = false;
 let started = false;
+
+export function finalizeRunningTask(
+  taskId: string,
+  status: TaskStatus,
+  result: string | null,
+  error: string | null,
+  finishedAt: string
+): boolean {
+  return markDoneStmt.run(status, result, error, finishedAt, finishedAt, taskId).changes > 0;
+}
 
 async function processOne(): Promise<void> {
   const task = claimStmt.get();
@@ -70,7 +85,9 @@ async function processOne(): Promise<void> {
   }
 
   const finishedAt = new Date().toISOString();
-  markDoneStmt.run(finalStatus, result, error, finishedAt, finishedAt, claimed.id);
+  if (!finalizeRunningTask(claimed.id, finalStatus, result, error, finishedAt)) {
+    return;
+  }
 
   // Fire-and-forget push notifications to all registered devices
   if (isApnsConfigured()) {
