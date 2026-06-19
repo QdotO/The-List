@@ -5,38 +5,8 @@
 //  Created by Quincy Obeng on 12/4/25.
 //
 
-import Combine
 import SwiftData
 import SwiftUI
-
-// MARK: - Keyboard Observer
-final class KeyboardObserver: ObservableObject {
-    @Published var keyboardHeight: CGFloat = 0
-    private var cancellables = Set<AnyCancellable>()
-
-    init() {
-        NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
-            .compactMap { notification in
-                (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect)?.height
-            }
-            .receive(on: DispatchQueue.main)  // Ensure main thread for SwiftUI state updates
-            .sink { [weak self] height in
-                withAnimation(.easeOut(duration: 0.25)) {
-                    self?.keyboardHeight = height
-                }
-            }
-            .store(in: &cancellables)
-
-        NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
-            .receive(on: DispatchQueue.main)  // Ensure main thread for SwiftUI state updates
-            .sink { [weak self] _ in
-                withAnimation(.easeOut(duration: 0.25)) {
-                    self?.keyboardHeight = 0
-                }
-            }
-            .store(in: &cancellables)
-    }
-}
 
 // MARK: - Neo-Brutalist Design System
 struct BrutalistTheme {
@@ -145,594 +115,1376 @@ extension View {
 // MARK: - Main Content View
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \ListItem.createdAt, order: .reverse) private var items: [ListItem]
-    @StateObject private var keyboardObserver = KeyboardObserver()
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Query private var activeItems: [ListItem]
+    @Query private var completedItems: [ListItem]
+
+    private let inputParser = ListItemInputParser()
+    private static let activeQueryLimit = 300
+    private static let completedPreviewLimit = 4
 
     @State private var inputText: String = ""
     @State private var selectedCategory: ListCategory = .todo
+    @State private var expandedCategory: ListCategory?
+    @State private var didSeedSelectedCategory = false
+    @State private var didRevealStacks = false
     @State private var showCompletedItems = false
     @State private var showingCategoryPicker = false
     @State private var showingAgentSettings = false
     @State private var detailItem: ListItem?
+    @State private var completedItemCount = 0
+    @State private var throwPreview: ThrowPreview?
+    @State private var throwPreviewIsFlying = false
     @FocusState private var isInputFocused: Bool
 
-    var activeItems: [ListItem] {
-        items.filter { !$0.isCompleted }
-    }
+    init() {
+        var activeDescriptor = FetchDescriptor<ListItem>(
+            predicate: #Predicate { !$0.isCompleted && $0.deletedAt == nil },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        activeDescriptor.fetchLimit = Self.activeQueryLimit
 
-    var completedItems: [ListItem] {
-        items.filter { $0.isCompleted }
+        var completedDescriptor = FetchDescriptor<ListItem>(
+            predicate: #Predicate { $0.isCompleted && $0.deletedAt == nil },
+            sortBy: [SortDescriptor(\.completedAt, order: .reverse)]
+        )
+        completedDescriptor.fetchLimit = Self.completedPreviewLimit
+
+        _activeItems = Query(activeDescriptor)
+        _completedItems = Query(completedDescriptor)
     }
 
     var groupedActiveItems: [ListCategory: [ListItem]] {
         Dictionary(grouping: activeItems, by: { $0.category })
     }
 
+    private var reduceMotion: Bool {
+        systemReduceMotion || ProcessInfo.processInfo.environment["THE_LIST_REDUCE_MOTION"] == "1"
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                // Background
                 BrutalistTheme.background
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    // Header
                     headerView(safeAreaTop: geometry.safeAreaInsets.top)
-
-                    // Main content
-                    if items.isEmpty {
-                        emptyStateView
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                isInputFocused = false
-                            }
-                    } else {
-                        listView
-                            .simultaneousGesture(
-                                TapGesture().onEnded { _ in
-                                    // Only dismiss keyboard, don't block other gestures
-                                }
-                            )
-                            .onTapGesture {
-                                isInputFocused = false
-                            }
-                    }
-
-                    Spacer(minLength: 0)
-
-                    // Input bar with keyboard-aware padding
-                    inputBarView
-                        .background(BrutalistTheme.background)
+                    WalletStackView(
+                        activeItems: activeItems,
+                        groupedActiveItems: groupedActiveItems,
+                        expandedCategory: expandedCategory,
+                        didRevealStacks: didRevealStacks,
+                        reduceMotion: reduceMotion,
+                        onSelectCategory: selectCategory,
+                        onCategoryDrag: handleCategoryDrag,
+                        onToggle: toggleComplete,
+                        onDelete: deleteItem,
+                        onDetail: { detailItem = $0 }
+                    )
+                        .padding(.horizontal, BrutalistTheme.Spacing.md)
+                        .padding(.bottom, BrutalistTheme.Spacing.sm)
+                        .offset(y: 0)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            isInputFocused = false
+                        }
                 }
-                // Keyboard-aware padding - properly positions input above keyboard on physical devices
-                .padding(
-                    .bottom,
-                    keyboardObserver.keyboardHeight > 0
-                        ? max(0, keyboardObserver.keyboardHeight - geometry.safeAreaInsets.bottom) : 0)
-                .animation(.easeOut(duration: 0.25), value: keyboardObserver.keyboardHeight)
 
-                // Category picker overlay - at root level so it covers everything
                 if showingCategoryPicker {
                     categoryPickerOverlay
                         .transition(.opacity)
+                        .zIndex(240)
+                }
+
+                if let throwPreview {
+                    throwPreviewView(throwPreview, geometry: geometry)
+                        .zIndex(210)
+                        .allowsHitTesting(false)
                 }
             }
-            // REMOVED: .ignoresSafeArea(.keyboard, edges: .bottom) - was conflicting with manual keyboard padding
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomDockView
+            }
         }
+        .animation(stackAnimation, value: expandedCategory)
+        .animation(stackAnimation, value: showCompletedItems)
+        .animation(.easeOut(duration: 0.22), value: isInputFocused)
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: showingCategoryPicker)
-        .animation(.easeOut(duration: 0.25), value: keyboardObserver.keyboardHeight)
         .sheet(isPresented: $showingAgentSettings) {
             AgentSettingsView()
         }
         .sheet(item: $detailItem) { item in
             AgentItemDetailView(item: item)
         }
+        .onAppear {
+            seedSelectedCategory()
+            refreshCompletedSummary()
+            startStackReveal()
+        }
+        .onChange(of: completedItems.count) { _, _ in
+            refreshCompletedSummary()
+        }
     }
 
-    // MARK: - Brutalist Header
-    private func headerView(safeAreaTop: CGFloat) -> some View {
+    private var bottomDockView: some View {
         VStack(spacing: 0) {
-            // Top bar with title
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.xs) {
-                    Text("THE")
-                        .font(.system(size: 14, weight: .medium, design: .monospaced))
-                        .tracking(4)
-                        .foregroundColor(BrutalistTheme.inkTertiary)
-
-                    Text("LIST")
-                        .font(.system(size: 48, weight: .black, design: .default))
-                        .tracking(-2)
-                        .foregroundColor(BrutalistTheme.ink)
-                }
-
-                Spacer()
-
-                // Stats pill
-                VStack(alignment: .trailing, spacing: BrutalistTheme.Spacing.xs) {
-                    HStack(spacing: BrutalistTheme.Spacing.sm) {
-                        Circle()
-                            .fill(BrutalistTheme.accentGradient)
-                            .frame(width: 8, height: 8)
-
-                        Text("\(activeItems.count)")
-                            .font(.system(size: 28, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalistTheme.ink)
-                    }
-
-                    Text("ACTIVE")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .tracking(2)
-                        .foregroundColor(BrutalistTheme.inkTertiary)
-                }
-
-                Button {
-                    showingAgentSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(BrutalistTheme.ink)
-                        .frame(width: 36, height: 36)
-                        .background(BrutalistTheme.surface)
-                        .overlay(Rectangle().stroke(BrutalistTheme.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Agent settings")
-                .padding(.leading, BrutalistTheme.Spacing.sm)
-            }
-            .padding(.horizontal, BrutalistTheme.Spacing.lg)
-            .padding(.top, safeAreaTop + BrutalistTheme.Spacing.xs)
-            .padding(.bottom, BrutalistTheme.Spacing.sm)
-
-            // Action bar
-            HStack(spacing: BrutalistTheme.Spacing.sm) {
-                // Filter toggle
-                Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                        showCompletedItems.toggle()
-                    }
-                } label: {
-                    HStack(spacing: BrutalistTheme.Spacing.sm) {
-                        Rectangle()
-                            .fill(
-                                showCompletedItems
-                                    ? BrutalistTheme.accentPrimary : BrutalistTheme.inkTertiary
-                            )
-                            .frame(width: 3, height: 16)
-
-                        Text(showCompletedItems ? "HIDE DONE" : "SHOW DONE")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .tracking(1)
-                            .foregroundColor(
-                                showCompletedItems
-                                    ? BrutalistTheme.accentPrimary : BrutalistTheme.inkSecondary)
-                    }
+            if completedItemCount > 0 {
+                CompletedDrawer(
+                    items: completedItems,
+                    totalCount: completedItemCount,
+                    showCompletedItems: $showCompletedItems,
+                    stackAnimation: stackAnimation,
+                    reduceMotion: reduceMotion,
+                    onDismissInput: { isInputFocused = false },
+                    onToggle: toggleComplete,
+                    onDelete: deleteItem,
+                    onClear: clearCompleted
+                )
                     .padding(.horizontal, BrutalistTheme.Spacing.md)
-                    .padding(.vertical, BrutalistTheme.Spacing.sm)
-                    .background(BrutalistTheme.surface)
-                    .brutalistCard(elevation: .low)
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                // Completed count
-                if !completedItems.isEmpty {
-                    HStack(spacing: BrutalistTheme.Spacing.xs) {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("\(completedItems.count)")
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    }
-                    .foregroundColor(BrutalistTheme.success)
-                    .padding(.horizontal, BrutalistTheme.Spacing.md)
-                    .padding(.vertical, BrutalistTheme.Spacing.sm)
-                    .background(BrutalistTheme.success.opacity(0.1))
-                }
+                    .padding(.bottom, BrutalistTheme.Spacing.sm)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
-            .padding(.horizontal, BrutalistTheme.Spacing.lg)
-            .padding(.bottom, BrutalistTheme.Spacing.md)
 
-            // Divider line
-            Rectangle()
-                .fill(BrutalistTheme.ink)
-                .frame(height: 2)
+            AddItemBar(
+                inputText: $inputText,
+                selectedCategory: selectedCategory,
+                isInputFocused: $isInputFocused,
+                onToggleCategoryPicker: toggleCategoryPicker,
+                onSubmit: addItemFromInput
+            )
+                .background(BrutalistTheme.background)
         }
         .background(BrutalistTheme.background)
+        .zIndex(120)
     }
 
-    // MARK: - Empty State
-    private var emptyStateView: some View {
-        VStack(spacing: BrutalistTheme.Spacing.xl) {
-            Spacer()
+    private var stackAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.42, dampingFraction: 0.82)
+    }
 
-            // Geometric shape decoration
-            ZStack {
-                Rectangle()
-                    .fill(BrutalistTheme.accentGradient.opacity(0.1))
-                    .frame(width: 140, height: 140)
-                    .rotationEffect(.degrees(12))
+    private func throwPreviewView(_ preview: ThrowPreview, geometry: GeometryProxy) -> some View {
+        let foreground = preview.category.walletForegroundColor
+        let x = geometry.size.width - 92
+        let startY = max(geometry.size.height - 96, 0)
+        let endY = max(geometry.size.height * 0.30, 120)
 
-                Rectangle()
-                    .stroke(BrutalistTheme.ink, lineWidth: 3)
-                    .frame(width: 100, height: 100)
+        return HStack(spacing: 8) {
+            Image(systemName: preview.category.icon)
+                .font(.system(size: 13, weight: .black))
+                .foregroundColor(foreground)
+                .frame(width: 26, height: 26)
+                .background(foreground.opacity(preview.category.walletUsesLightText ? 0.18 : 0.12))
+                .clipShape(Circle())
 
-                Image(systemName: "plus")
-                    .font(.system(size: 32, weight: .light))
-                    .foregroundColor(BrutalistTheme.ink)
-            }
-
-            VStack(spacing: BrutalistTheme.Spacing.md) {
-                Text("NOTHING HERE")
-                    .font(.system(size: 24, weight: .black, design: .default))
-                    .tracking(2)
-                    .foregroundColor(BrutalistTheme.ink)
-
-                Text("Add your first item below.\nKeep it simple.")
-                    .font(.system(size: 15, weight: .regular, design: .default))
-                    .foregroundColor(BrutalistTheme.inkSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(4)
-            }
-
-            Spacer()
-            Spacer()
+            Text(preview.title)
+                .font(.system(size: 12, weight: .black, design: .default))
+                .foregroundColor(foreground)
+                .lineLimit(1)
         }
-        .padding(BrutalistTheme.Spacing.lg)
+        .padding(.horizontal, 12)
+        .frame(width: 154, height: 46, alignment: .leading)
+        .background(realisticCardBackground(for: preview.category))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(Color.white.opacity(preview.category.walletUsesLightText ? 0.22 : 0.34), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.24), radius: 18, x: 0, y: 10)
+        .position(x: x, y: throwPreviewIsFlying ? endY : startY)
+        .rotationEffect(.degrees(throwPreviewIsFlying ? -10 : 0), anchor: .center)
+        .scaleEffect(throwPreviewIsFlying ? 0.76 : 1)
+        .opacity(throwPreviewIsFlying ? 0 : 1)
     }
 
-    // MARK: - List View
-    private var listView: some View {
-        ScrollView(showsIndicators: false) {
-            LazyVStack(spacing: 0) {
-                // Active items grouped by category
-                ForEach(ListCategory.allCases, id: \.self) { category in
-                    if let categoryItems = groupedActiveItems[category], !categoryItems.isEmpty {
-                        categorySection(category: category, items: categoryItems)
-                    }
-                }
-
-                // Completed items section
-                if showCompletedItems && !completedItems.isEmpty {
-                    completedSection
-                }
-
-                // Bottom padding
-                Color.clear.frame(height: 120)
-            }
-        }
-    }
-
-    // MARK: - Category Section
-    private func categorySection(category: ListCategory, items: [ListItem]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Section header
-            HStack(spacing: BrutalistTheme.Spacing.sm) {
-                Rectangle()
-                    .fill(category.brutalistColor)
-                    .frame(width: 4, height: 20)
-
-                Text(category.rawValue.uppercased())
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .tracking(2)
-                    .foregroundColor(BrutalistTheme.ink)
-
-                Text("—")
-                    .foregroundColor(BrutalistTheme.inkTertiary)
-
-                Text("\(items.count)")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalistTheme.inkTertiary)
-
-                Spacer()
-            }
-            .padding(.horizontal, BrutalistTheme.Spacing.lg)
-            .padding(.top, BrutalistTheme.Spacing.lg)
-            .padding(.bottom, BrutalistTheme.Spacing.md)
-
-            // Items
-            ForEach(items) { item in
-                BrutalistListItemRow(item: item) {
-                    toggleComplete(item)
-                } onDelete: {
-                    deleteItem(item)
-                } onTap: {
-                    detailItem = item
-                }
-            }
-        }
-    }
-
-    // MARK: - Completed Section
-    private var completedSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Section header
-            HStack(spacing: BrutalistTheme.Spacing.sm) {
-                Rectangle()
-                    .fill(BrutalistTheme.success)
-                    .frame(width: 4, height: 20)
-
-                Text("COMPLETED")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .tracking(2)
-                    .foregroundColor(BrutalistTheme.inkSecondary)
-
-                Spacer()
-
-                Button {
-                    clearCompleted()
-                } label: {
-                    Text("CLEAR")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(1)
-                        .foregroundColor(BrutalistTheme.danger)
-                        .padding(.horizontal, BrutalistTheme.Spacing.md)
-                        .padding(.vertical, BrutalistTheme.Spacing.xs)
-                        .overlay(
-                            Rectangle()
-                                .stroke(BrutalistTheme.danger.opacity(0.5), lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, BrutalistTheme.Spacing.lg)
-            .padding(.top, BrutalistTheme.Spacing.xl)
-            .padding(.bottom, BrutalistTheme.Spacing.md)
-
-            ForEach(completedItems) { item in
-                BrutalistListItemRow(item: item) {
-                    toggleComplete(item)
-                } onDelete: {
-                    deleteItem(item)
-                } onTap: {
-                    detailItem = item
-                }
-            }
-        }
-    }
-
-    // MARK: - Input Bar
-    private var inputBarView: some View {
+    // MARK: - Kinetic Wallet Header
+    private func headerView(safeAreaTop: CGFloat) -> some View {
         VStack(spacing: 0) {
-            Rectangle()
-                .fill(BrutalistTheme.ink)
-                .frame(height: 2)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("The List")
+                        .font(.system(size: 32, weight: .black, design: .default))
+                        .foregroundColor(BrutalistTheme.ink)
 
-            // Single integrated input row
-            HStack(alignment: .bottom, spacing: BrutalistTheme.Spacing.sm) {
-                // Category indicator - compact pill
-                Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                        showingCategoryPicker.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(selectedCategory.brutalistColor)
-                            .frame(width: 8, height: 8)
-                        
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(BrutalistTheme.inkSecondary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 10)
-                    .background(BrutalistTheme.surface)
-                    .overlay(
-                        Rectangle()
-                            .stroke(BrutalistTheme.border, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Text input - clean and minimal
-                VStack(alignment: .trailing, spacing: 4) {
-                    TextField(
-                        "", text: $inputText,
-                        prompt: Text("Add to \(selectedCategory.rawValue.lowercased())...")
-                            .foregroundColor(BrutalistTheme.inkTertiary),
-                        axis: .vertical
-                    )
-                    .font(.system(size: 16, weight: .regular, design: .default))
-                    .foregroundColor(BrutalistTheme.ink)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, BrutalistTheme.Spacing.md)
-                    .padding(.vertical, BrutalistTheme.Spacing.sm + 2)
-                    .background(BrutalistTheme.surface)
-                    .overlay(
-                        Rectangle()
-                            .stroke(
-                                isInputFocused ? BrutalistTheme.ink : BrutalistTheme.border,
-                                lineWidth: isInputFocused ? 2 : 1)
-                    )
-                    .focused($isInputFocused)
-                    .submitLabel(.send)
-                    .onSubmit {
-                        addItemFromInput()
-                    }
-                    .onChange(of: inputText) { oldValue, newValue in
-                        if newValue.count > 500 {
-                            inputText = String(newValue.prefix(500))
-                        }
-                    }
-                    
-                    // Inline character count - only when actively typing with content
-                    if isInputFocused && inputText.count > 50 {
-                        Text("\(inputText.count)/500")
-                            .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundColor(
-                                inputText.count > 450 ? BrutalistTheme.warning : BrutalistTheme.inkTertiary
-                            )
-                            .padding(.trailing, 4)
-                            .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                    }
+                    Text(Date.now.formatted(.dateTime.month(.wide).day()))
+                        .font(.system(size: 20, weight: .bold, design: .default))
+                        .foregroundColor(BrutalistTheme.inkTertiary)
                 }
 
-                // Submit button
-                Button {
-                    addItemFromInput()
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(
-                            inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty 
-                                ? BrutalistTheme.inkTertiary 
-                                : .white
-                        )
-                        .frame(width: 40, height: 40)
-                        .background(
-                            inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty 
-                                ? BrutalistTheme.surface 
-                                : BrutalistTheme.ink
-                        )
-                        .overlay(
-                            Rectangle()
-                                .stroke(
-                                    inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty 
-                                        ? BrutalistTheme.border 
-                                        : .clear,
-                                    lineWidth: 1)
-                        )
+                Spacer()
+
+                HStack(spacing: BrutalistTheme.Spacing.sm) {
+                    VStack(alignment: .trailing, spacing: BrutalistTheme.Spacing.xs) {
+                        Text("\(activeItems.count)")
+                            .font(.system(size: 32, weight: .black, design: .monospaced))
+                            .foregroundColor(BrutalistTheme.ink)
+
+                        Text("ACTIVE")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .tracking(1.6)
+                            .foregroundColor(BrutalistTheme.inkTertiary)
+                    }
+
+                    Button {
+                        showingAgentSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(BrutalistTheme.ink)
+                            .frame(width: 38, height: 38)
+                            .background(BrutalistTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(BrutalistTheme.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Agent settings")
                 }
-                .buttonStyle(.plain)
-                .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .animation(.easeOut(duration: 0.15), value: inputText.isEmpty)
             }
-            .padding(.horizontal, BrutalistTheme.Spacing.md)
-            .padding(.vertical, BrutalistTheme.Spacing.sm + 4)
-            .background(BrutalistTheme.background)
+            .padding(.horizontal, BrutalistTheme.Spacing.lg)
+            .padding(.top, max(BrutalistTheme.Spacing.md, safeAreaTop - 24))
+            .padding(.bottom, BrutalistTheme.Spacing.xs)
         }
+        .background(BrutalistTheme.background)
     }
 
     // MARK: - Category Picker
     private var categoryPickerOverlay: some View {
         ZStack {
-            // Dimmed background - tappable to dismiss
-            Color.black.opacity(0.3)
+            Color.black.opacity(0.22)
                 .ignoresSafeArea()
                 .onTapGesture {
-                    showingCategoryPicker = false
+                    withAnimation(stackAnimation) {
+                        showingCategoryPicker = false
+                    }
                 }
 
-            // Picker panel
             VStack(spacing: 0) {
                 Spacer()
 
-                VStack(spacing: 0) {
-                    // Header
-                    HStack {
-                        Text("SELECT CATEGORY")
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .tracking(2)
-                            .foregroundColor(BrutalistTheme.inkSecondary)
+                VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.md) {
+                    Capsule()
+                        .fill(BrutalistTheme.ink.opacity(0.18))
+                        .frame(width: 46, height: 5)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, BrutalistTheme.Spacing.sm)
+
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("CATEGORY STACK")
+                                .font(.system(size: 12, weight: .black, design: .monospaced))
+                                .tracking(1.7)
+                                .foregroundColor(BrutalistTheme.ink)
+
+                            Text("PICK WHERE NEXT ITEM LANDS")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .tracking(1)
+                                .foregroundColor(BrutalistTheme.inkTertiary)
+                        }
 
                         Spacer()
 
                         Button {
-                            showingCategoryPicker = false
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundColor(BrutalistTheme.inkTertiary)
-                                .frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, BrutalistTheme.Spacing.lg)
-                    .padding(.vertical, BrutalistTheme.Spacing.md)
-                    .background(BrutalistTheme.background)
-
-                    Rectangle()
-                        .fill(BrutalistTheme.border)
-                        .frame(height: 1)
-
-                    // Category options
-                    ForEach(ListCategory.allCases, id: \.self) { category in
-                        Button {
-                            selectedCategory = category
-                            showingCategoryPicker = false
-                        } label: {
-                            HStack(spacing: BrutalistTheme.Spacing.md) {
-                                Rectangle()
-                                    .fill(category.brutalistColor)
-                                    .frame(width: 4, height: 28)
-
-                                Image(systemName: category.icon)
-                                    .font(.system(size: 18, weight: .medium))
-                                    .foregroundColor(BrutalistTheme.ink)
-                                    .frame(width: 28)
-
-                                Text(category.rawValue.uppercased())
-                                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                                    .tracking(1)
-                                    .foregroundColor(BrutalistTheme.ink)
-
-                                Spacer()
-
-                                if category == selectedCategory {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(BrutalistTheme.accentPrimary)
-                                }
+                            withAnimation(stackAnimation) {
+                                showingCategoryPicker = false
                             }
-                            .padding(.horizontal, BrutalistTheme.Spacing.lg)
-                            .padding(.vertical, BrutalistTheme.Spacing.md + 4)
-                            .background(
-                                category == selectedCategory
-                                    ? BrutalistTheme.accentPrimary.opacity(0.08)
-                                    : BrutalistTheme.surface)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 25, weight: .bold))
+                                .foregroundColor(BrutalistTheme.ink.opacity(0.62))
+                                .frame(width: 38, height: 38)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Close")
+                    }
 
-                        if category != ListCategory.allCases.last {
-                            Rectangle()
-                                .fill(BrutalistTheme.border)
-                                .frame(height: 1)
-                                .padding(
-                                    .leading,
-                                    BrutalistTheme.Spacing.lg + 4 + BrutalistTheme.Spacing.md + 28)
+                    VStack(spacing: BrutalistTheme.Spacing.sm) {
+                        ForEach(ListCategory.allCases, id: \.self) { category in
+                            categoryPickerStackCard(category)
                         }
                     }
                 }
-                .background(BrutalistTheme.surface)
+                .padding(BrutalistTheme.Spacing.md)
+                .background(BrutalistTheme.background)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
                 .overlay(
-                    Rectangle()
-                        .stroke(BrutalistTheme.ink, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        .stroke(BrutalistTheme.ink.opacity(0.14), lineWidth: 1)
                 )
+                .shadow(color: Color.black.opacity(0.20), radius: 28, x: 0, y: 14)
                 .padding(.horizontal, BrutalistTheme.Spacing.lg)
-                .padding(.bottom, BrutalistTheme.Spacing.xl)
+                .padding(.bottom, BrutalistTheme.Spacing.lg)
             }
         }
     }
 
+    private func categoryPickerStackCard(_ category: ListCategory) -> some View {
+        let categoryItems = groupedActiveItems[category] ?? []
+        let foreground = category.walletForegroundColor
+        let secondary = foreground.opacity(category.walletUsesLightText ? 0.68 : 0.58)
+        let isSelected = selectedCategory == category
+
+        return Button {
+            withAnimation(stackAnimation) {
+                selectedCategory = category
+                expandedCategory = category
+                showingCategoryPicker = false
+            }
+        } label: {
+            HStack(spacing: BrutalistTheme.Spacing.md) {
+                Image(systemName: category.icon)
+                    .font(.system(size: 17, weight: .black))
+                    .foregroundColor(foreground)
+                    .frame(width: 34, height: 34)
+                    .background(foreground.opacity(category.walletUsesLightText ? 0.16 : 0.11))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(category.rawValue)
+                        .font(.system(size: 18, weight: .black, design: .default))
+                        .foregroundColor(foreground)
+
+                    Text(categoryItems.isEmpty ? "EMPTY STACK" : "\(categoryItems.count) ACTIVE")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .tracking(1.2)
+                        .foregroundColor(secondary)
+                }
+
+                Spacer(minLength: BrutalistTheme.Spacing.sm)
+
+                Text("\(categoryItems.count)")
+                    .font(.system(size: 34, weight: .black, design: .default))
+                    .foregroundColor(foreground)
+                    .minimumScaleFactor(0.75)
+
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(foreground)
+                        .padding(.leading, 2)
+                }
+            }
+            .padding(.horizontal, BrutalistTheme.Spacing.md)
+            .frame(height: 62)
+            .background(realisticCardBackground(for: category))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.black.opacity(category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 14 : 8, x: 0, y: isSelected ? 8 : 4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(category.rawValue), \(categoryItems.count) active")
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
     // MARK: - Helper Functions
+    private func toggleCategoryPicker() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+            showingCategoryPicker.toggle()
+        }
+    }
+
     private func addItemFromInput() {
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
 
-        let parsedItem = parseInput(inputText)
+        let parsedItem = inputParser.parse(inputText)
+        let destinationCategory = parsedItem.category ?? selectedCategory
+        let previewTitle = parsedItem.title
 
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.34, dampingFraction: 0.72)) {
             let newItem = ListItem(
                 title: parsedItem.title,
                 notes: parsedItem.notes,
-                category: parsedItem.category ?? selectedCategory,
+                category: destinationCategory,
                 priority: parsedItem.priority,
                 expirationType: parsedItem.expirationType,
                 expirationDate: parsedItem.expirationDate
             )
             modelContext.insert(newItem)
             inputText = ""
+            selectedCategory = destinationCategory
+            expandedCategory = destinationCategory
         }
 
-        // Dismiss keyboard after adding item
         isInputFocused = false
+        launchThrowPreview(title: previewTitle, category: destinationCategory)
 
         let generator = UIImpactFeedbackGenerator(style: .rigid)
         generator.impactOccurred()
     }
 
-    private func parseInput(_ text: String) -> ParsedItem {
+    private func toggleComplete(_ item: ListItem) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.35, dampingFraction: 0.7)) {
+            if item.isCompleted {
+                item.markIncomplete()
+            } else {
+                item.markComplete()
+            }
+        }
+        refreshCompletedSummary()
+
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+    }
+
+    private func deleteItem(_ item: ListItem) {
+        withAnimation(reduceMotion ? .easeOut(duration: 0.14) : .easeOut(duration: 0.25)) {
+            if item.agentTaskId == nil {
+                modelContext.delete(item)
+            } else {
+                item.markDeleted()
+            }
+        }
+        refreshCompletedSummary()
+
+        let generator = UINotificationFeedbackGenerator()
+        generator.notificationOccurred(.warning)
+    }
+
+    private func clearCompleted() {
+        let itemsToClear = fetchCompletedItemsForClear()
+        withAnimation(stackAnimation) {
+            for item in itemsToClear {
+                if item.agentTaskId == nil {
+                    modelContext.delete(item)
+                } else {
+                    item.markDeleted()
+                }
+            }
+            showCompletedItems = false
+        }
+        refreshCompletedSummary()
+    }
+
+    private func fetchCompletedItemsForClear() -> [ListItem] {
+        let descriptor = FetchDescriptor<ListItem>(
+            predicate: #Predicate { $0.isCompleted && $0.deletedAt == nil },
+            sortBy: [SortDescriptor(\.completedAt, order: .reverse)]
+        )
+        return (try? modelContext.fetch(descriptor)) ?? completedItems
+    }
+
+    private func refreshCompletedSummary() {
+        let descriptor = FetchDescriptor<ListItem>(
+            predicate: #Predicate { $0.isCompleted && $0.deletedAt == nil }
+        )
+        completedItemCount = (try? modelContext.fetchCount(descriptor)) ?? completedItems.count
+    }
+
+    private func seedSelectedCategory() {
+        guard !didSeedSelectedCategory else { return }
+        didSeedSelectedCategory = true
+
+        if let firstActiveCategory = ListCategory.allCases.first(where: { category in
+            !(groupedActiveItems[category] ?? []).isEmpty
+        }) {
+            selectedCategory = firstActiveCategory
+            expandedCategory = firstActiveCategory
+        } else {
+            selectedCategory = .todo
+            expandedCategory = .todo
+        }
+    }
+
+    private func startStackReveal() {
+        guard !didRevealStacks else { return }
+
+        if reduceMotion {
+            didRevealStacks = true
+        } else {
+            withAnimation(.spring(response: 0.58, dampingFraction: 0.78)) {
+                didRevealStacks = true
+            }
+        }
+    }
+
+    private func launchThrowPreview(title: String, category: ListCategory) {
+        guard !reduceMotion else { return }
+
+        throwPreview = ThrowPreview(title: title, category: category)
+        throwPreviewIsFlying = false
+
+        DispatchQueue.main.async {
+            withAnimation(.interpolatingSpring(stiffness: 210, damping: 24).speed(0.92)) {
+                throwPreviewIsFlying = true
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) {
+            throwPreview = nil
+            throwPreviewIsFlying = false
+        }
+    }
+
+    private func selectCategory(_ category: ListCategory) {
+        withAnimation(stackAnimation) {
+            selectedCategory = category
+            expandedCategory = expandedCategory == category ? nil : category
+        }
+
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+    }
+
+    private func handleCategoryDrag(_ category: ListCategory, value: DragGesture.Value) {
+        let projectedY = value.predictedEndTranslation.height
+
+        withAnimation(stackAnimation) {
+            if expandedCategory == category && projectedY > 80 {
+                expandedCategory = nil
+            } else if expandedCategory == nil && projectedY < -44 {
+                selectedCategory = category
+                expandedCategory = category
+            }
+        }
+    }
+
+    private func stackOffset(
+        index: Int,
+        selectedIndex: Int?,
+        containerHeight: CGFloat,
+        expandedHeight: CGFloat,
+        collapsedHeight: CGFloat,
+        reveal: CGFloat
+    ) -> CGFloat {
+        guard let selectedIndex else {
+            let visibleDepth = min(CGFloat(ListCategory.allCases.count - 1 - index), 3)
+            return -visibleDepth * reveal
+        }
+
+        let expandedTop: CGFloat = 24
+        let selectedOffset = expandedTop + expandedHeight - containerHeight
+
+        if index == selectedIndex {
+            return selectedOffset
+        }
+
+        if index < selectedIndex {
+            let distance = CGFloat(selectedIndex - index)
+            let aboveTop = max(0, expandedTop - min(distance, 2) * 16)
+            return aboveTop + collapsedHeight - containerHeight
+        }
+
+        let belowIndex = min(CGFloat(index - selectedIndex), 2)
+        let belowTop = expandedTop + expandedHeight - 62 + belowIndex * 48
+        return belowTop + collapsedHeight - containerHeight
+    }
+
+    private func stackZIndex(index: Int, selectedIndex: Int?) -> Double {
+        guard let selectedIndex else {
+            return Double(index)
+        }
+
+        if index == selectedIndex {
+            return 100
+        }
+
+        if index > selectedIndex {
+            return 120 + Double(index)
+        }
+
+        return Double(index)
+    }
+}
+
+// MARK: - Wallet Stack
+struct WalletStackView: View {
+    let activeItems: [ListItem]
+    let groupedActiveItems: [ListCategory: [ListItem]]
+    let expandedCategory: ListCategory?
+    let didRevealStacks: Bool
+    let reduceMotion: Bool
+    let onSelectCategory: (ListCategory) -> Void
+    let onCategoryDrag: (ListCategory, DragGesture.Value) -> Void
+    let onToggle: (ListItem) -> Void
+    let onDelete: (ListItem) -> Void
+    let onDetail: (ListItem) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            let categories = ListCategory.allCases
+            let reveal: CGFloat = 66
+            let collapsedHeight: CGFloat = 132
+            let expandedHeight = max(430, min(proxy.size.height * 0.70, proxy.size.height - 58))
+            let selectedIndex = expandedCategory.flatMap { categories.firstIndex(of: $0) }
+
+            ZStack(alignment: .bottom) {
+                ForEach(Array(categories.enumerated()), id: \.element) { index, category in
+                    let categoryItems = groupedActiveItems[category] ?? []
+                    let isExpanded = expandedCategory == category
+                    let cardHeight = isExpanded ? expandedHeight : collapsedHeight
+
+                    WalletCategoryCard(
+                        category: category,
+                        items: categoryItems,
+                        isFirstRunEmpty: activeItems.isEmpty,
+                        isExpanded: isExpanded,
+                        isDimmed: expandedCategory != nil && !isExpanded,
+                        onHeaderTap: { onSelectCategory(category) },
+                        onHeaderDrag: { onCategoryDrag(category, $0) },
+                        onToggle: onToggle,
+                        onDelete: onDelete,
+                        onDetail: onDetail
+                    )
+                    .frame(height: cardHeight)
+                    .offset(
+                        y: stackOffset(
+                            index: index,
+                            selectedIndex: selectedIndex,
+                            containerHeight: proxy.size.height,
+                            expandedHeight: expandedHeight,
+                            collapsedHeight: collapsedHeight,
+                            reveal: reveal
+                        ) + stackRevealOffset(index: index)
+                    )
+                    .scaleEffect(didRevealStacks ? 1 : (reduceMotion ? 1 : 0.94), anchor: .bottom)
+                    .opacity(didRevealStacks ? 1 : (reduceMotion ? 1 : 0))
+                    .animation(stackRevealAnimation(index: index, count: categories.count), value: didRevealStacks)
+                    .zIndex(stackZIndex(index: index, selectedIndex: selectedIndex))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+
+    private func stackOffset(
+        index: Int,
+        selectedIndex: Int?,
+        containerHeight: CGFloat,
+        expandedHeight: CGFloat,
+        collapsedHeight: CGFloat,
+        reveal: CGFloat
+    ) -> CGFloat {
+        guard let selectedIndex else {
+            let visibleDepth = min(CGFloat(ListCategory.allCases.count - 1 - index), 3)
+            return -visibleDepth * reveal
+        }
+
+        let expandedTop: CGFloat = 24
+        let selectedOffset = expandedTop + expandedHeight - containerHeight
+
+        if index == selectedIndex {
+            return selectedOffset
+        }
+
+        if index < selectedIndex {
+            let distance = CGFloat(selectedIndex - index)
+            let aboveTop = max(0, expandedTop - min(distance, 2) * 16)
+            return aboveTop + collapsedHeight - containerHeight
+        }
+
+        let belowIndex = min(CGFloat(index - selectedIndex), 2)
+        let belowTop = expandedTop + expandedHeight - 62 + belowIndex * 48
+        return belowTop + collapsedHeight - containerHeight
+    }
+
+    private func stackZIndex(index: Int, selectedIndex: Int?) -> Double {
+        guard let selectedIndex else {
+            return Double(index)
+        }
+
+        if index == selectedIndex {
+            return 100
+        }
+
+        if index > selectedIndex {
+            return 120 + Double(index)
+        }
+
+        return Double(index)
+    }
+
+    private func stackRevealOffset(index: Int) -> CGFloat {
+        guard !didRevealStacks, !reduceMotion else { return 0 }
+        return CGFloat(ListCategory.allCases.count - index) * 32 + 170
+    }
+
+    private func stackRevealAnimation(index: Int, count: Int) -> Animation {
+        if reduceMotion {
+            return .easeOut(duration: 0.16)
+        }
+
+        let delay = Double(count - 1 - index) * 0.045
+        return .spring(response: 0.56, dampingFraction: 0.76).delay(delay)
+    }
+}
+
+// MARK: - Completed Drawer
+struct CompletedDrawer: View {
+    let items: [ListItem]
+    let totalCount: Int
+    @Binding var showCompletedItems: Bool
+    let stackAnimation: Animation
+    let reduceMotion: Bool
+    let onDismissInput: () -> Void
+    let onToggle: (ListItem) -> Void
+    let onDelete: (ListItem) -> Void
+    let onClear: () -> Void
+
+    private var background: Color {
+        Color(red: 0.247, green: 0.290, blue: 0.243)
+    }
+
+    private var foreground: Color {
+        Color(red: 0.97, green: 0.98, blue: 0.93)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            drawerHeader
+
+            if showCompletedItems {
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        CompletedDrawerRow(item: item, foreground: foreground.opacity(0.78)) {
+                            onToggle(item)
+                        } onDelete: {
+                            onDelete(item)
+                        }
+                    }
+
+                    Button("CLEAR DONE", action: onClear)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(1.2)
+                        .foregroundColor(foreground.opacity(0.68))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+                        .padding(.vertical, BrutalistTheme.Spacing.md)
+                        .accessibilityLabel("Clear completed items")
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: showCompletedItems ? 300 : 84, alignment: .top)
+        .background(background)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(foreground.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.16), radius: 20, x: 0, y: 9)
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onEnded { value in
+                    if value.translation.height < -38 {
+                        withAnimation(stackAnimation) { showCompletedItems = true }
+                    } else if value.translation.height > 48 {
+                        withAnimation(stackAnimation) { showCompletedItems = false }
+                    }
+                }
+        )
+    }
+
+    private var drawerHeader: some View {
+        HStack(alignment: .center) {
+            HStack(alignment: .center, spacing: BrutalistTheme.Spacing.md) {
+                Image(systemName: showCompletedItems ? "chevron.down.circle.fill" : "chevron.up.circle.fill")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundColor(foreground.opacity(0.84))
+                    .frame(width: 38, height: 38)
+                    .background(foreground.opacity(0.12))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("DONE")
+                        .font(.system(size: showCompletedItems ? 18 : 20, weight: .black, design: .default))
+
+                    Text(showCompletedItems ? "COLLAPSE" : "COMPLETED")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(1.4)
+                        .opacity(0.64)
+                }
+            }
+
+            Spacer()
+
+            Text("\(totalCount)")
+                .font(.system(size: showCompletedItems ? 44 : 40, weight: .black, design: .default))
+        }
+        .foregroundColor(foreground)
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.top, showCompletedItems ? BrutalistTheme.Spacing.md : 14)
+        .padding(.bottom, showCompletedItems ? BrutalistTheme.Spacing.sm : 12)
+        .background(alignment: .bottomLeading) {
+            if !showCompletedItems {
+                completedStackStripes
+            }
+        }
+        .frame(height: showCompletedItems ? nil : 84, alignment: .top)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onDismissInput()
+            withAnimation(stackAnimation) {
+                showCompletedItems.toggle()
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("Done, \(showCompletedItems ? "collapse" : "expand"), \(items.count) completed")
+    }
+
+    private var completedStackStripes: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(foreground.opacity(0.22))
+                .frame(width: 76, height: 4)
+
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(foreground.opacity(0.14))
+                .frame(width: 112, height: 4)
+        }
+        .padding(.leading, BrutalistTheme.Spacing.lg)
+        .padding(.bottom, 11)
+    }
+}
+
+// MARK: - Add Item Bar
+struct AddItemBar: View {
+    @Binding var inputText: String
+    let selectedCategory: ListCategory
+    var isInputFocused: FocusState<Bool>.Binding
+    let onToggleCategoryPicker: () -> Void
+    let onSubmit: () -> Void
+
+    private var hasInput: Bool {
+        !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var foreground: Color {
+        selectedCategory.walletForegroundColor
+    }
+
+    private var secondaryForeground: Color {
+        foreground.opacity(selectedCategory.walletUsesLightText ? 0.70 : 0.58)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: BrutalistTheme.Spacing.sm) {
+                categoryButton
+                textInput
+                submitButton
+            }
+
+            if isInputFocused.wrappedValue && inputText.count > 50 {
+                Text("\(inputText.count)/500")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundColor(inputText.count > 450 ? BrutalistTheme.warning : BrutalistTheme.inkTertiary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, BrutalistTheme.Spacing.md)
+                    .padding(.top, BrutalistTheme.Spacing.xs)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.md)
+        .padding(.top, BrutalistTheme.Spacing.sm)
+        .padding(.bottom, BrutalistTheme.Spacing.sm + 4)
+        .background(
+            BrutalistTheme.background
+                .shadow(color: Color.black.opacity(0.10), radius: 18, x: 0, y: -8)
+        )
+    }
+
+    private var categoryButton: some View {
+        Button(action: onToggleCategoryPicker) {
+            VStack(spacing: 5) {
+                Image(systemName: selectedCategory.icon)
+                    .font(.system(size: 17, weight: .black))
+                    .foregroundColor(foreground)
+                    .frame(width: 34, height: 34)
+                    .background(foreground.opacity(selectedCategory.walletUsesLightText ? 0.16 : 0.11))
+                    .clipShape(Circle())
+
+                HStack(spacing: 3) {
+                    Text("STACK")
+                        .font(.system(size: 8, weight: .black, design: .monospaced))
+                        .tracking(0.8)
+
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 7, weight: .black))
+                }
+                .foregroundColor(secondaryForeground)
+            }
+            .frame(width: 70, height: 62)
+            .background(selectedCategory.brutalistColor)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.black.opacity(selectedCategory.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose category, \(selectedCategory.rawValue)")
+    }
+
+    private var textInput: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("ADD TO \(selectedCategory.rawValue.uppercased())")
+                .font(.system(size: 9, weight: .black, design: .monospaced))
+                .tracking(1.1)
+                .foregroundColor(BrutalistTheme.inkTertiary)
+
+            TextField(
+                "", text: $inputText,
+                prompt: Text("Write item")
+                    .foregroundColor(BrutalistTheme.inkTertiary),
+                axis: .vertical
+            )
+            .font(.system(size: 17, weight: .semibold, design: .default))
+            .foregroundColor(BrutalistTheme.ink)
+            .lineLimit(1...4)
+            .textFieldStyle(.plain)
+            .focused(isInputFocused)
+            .submitLabel(.send)
+            .onSubmit(onSubmit)
+            .onChange(of: inputText) { _, newValue in
+                if newValue.count > 500 {
+                    inputText = String(newValue.prefix(500))
+                }
+            }
+            .accessibilityLabel("New item")
+            .accessibilityHint("Adds item to \(selectedCategory.rawValue)")
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.md)
+        .frame(minHeight: 62)
+        .background(BrutalistTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(
+                    isInputFocused.wrappedValue ? BrutalistTheme.ink.opacity(0.32) : BrutalistTheme.ink.opacity(0.08),
+                    lineWidth: isInputFocused.wrappedValue ? 1.5 : 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 5)
+    }
+
+    private var submitButton: some View {
+        Button(action: onSubmit) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 17, weight: .black))
+                .foregroundColor(hasInput ? foreground : BrutalistTheme.inkTertiary)
+                .frame(width: 54, height: 62)
+                .background(hasInput ? selectedCategory.brutalistColor : BrutalistTheme.ink.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.black.opacity(hasInput ? 0.10 : 0.06), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!hasInput)
+        .shadow(color: Color.black.opacity(hasInput ? 0.12 : 0.04), radius: hasInput ? 10 : 4, x: 0, y: hasInput ? 5 : 2)
+        .animation(.easeOut(duration: 0.18), value: hasInput)
+        .accessibilityLabel("Add item")
+    }
+}
+
+// MARK: - Wallet Category Card
+struct WalletCategoryCard: View {
+    let category: ListCategory
+    let items: [ListItem]
+    let isFirstRunEmpty: Bool
+    let isExpanded: Bool
+    let isDimmed: Bool
+    var onHeaderTap: () -> Void = {}
+    var onHeaderDrag: (DragGesture.Value) -> Void = { _ in }
+    let onToggle: (ListItem) -> Void
+    let onDelete: (ListItem) -> Void
+    let onDetail: (ListItem) -> Void
+
+    private var foreground: Color {
+        category.walletForegroundColor
+    }
+
+    private var secondary: Color {
+        foreground.opacity(category.walletUsesLightText ? 0.68 : 0.58)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+
+            if isExpanded {
+                expandedContent
+                    .transition(.opacity)
+            } else {
+                collapsedPreview
+                    .transition(.opacity)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+        .background(realisticCardBackground(for: category))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.black.opacity(category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(isExpanded ? 0.16 : 0.11), radius: isExpanded ? 22 : 12, x: 0, y: isExpanded ? 12 : 6)
+        .opacity(isDimmed ? 0.86 : 1)
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: BrutalistTheme.Spacing.md) {
+            Image(systemName: category.icon)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundColor(foreground)
+                .frame(width: 34, height: 34)
+                .background(foreground.opacity(category.walletUsesLightText ? 0.16 : 0.11))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(category.rawValue)
+                    .font(.system(size: 24, weight: .black, design: .default))
+                    .foregroundColor(foreground)
+
+                Text(items.isEmpty ? "EMPTY STACK" : "\(items.count) ACTIVE")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(1.4)
+                    .foregroundColor(secondary)
+            }
+
+            Spacer()
+
+            Text("\(items.count)")
+                .font(.system(size: 52, weight: .black, design: .default))
+                .foregroundColor(foreground)
+                .minimumScaleFactor(0.7)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.top, BrutalistTheme.Spacing.md)
+        .padding(.bottom, BrutalistTheme.Spacing.sm)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onHeaderTap)
+        .gesture(
+            DragGesture(minimumDistance: 16)
+                .onEnded(onHeaderDrag)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(category.rawValue), \(items.count) active")
+        .accessibilityAddTraits(isExpanded ? [.isSelected, .isButton] : .isButton)
+        .accessibilityHint(isExpanded ? "Double tap to collapse" : "Double tap to expand")
+        .accessibilityAction(named: isExpanded ? "Collapse" : "Expand") {
+            onHeaderTap()
+        }
+    }
+
+    private var collapsedPreview: some View {
+        HStack(spacing: BrutalistTheme.Spacing.sm) {
+            ForEach(items.prefix(2)) { item in
+                Text(item.title)
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .lineLimit(1)
+                    .foregroundColor(secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(foreground.opacity(category.walletUsesLightText ? 0.14 : 0.10))
+                    .clipShape(Capsule())
+            }
+
+            if items.isEmpty {
+                Text("TAP TO OPEN")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .tracking(1)
+                    .foregroundColor(secondary)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.bottom, BrutalistTheme.Spacing.md)
+    }
+
+    private var expandedContent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(foreground.opacity(category.walletUsesLightText ? 0.18 : 0.14))
+                .frame(height: 1)
+                .padding(.horizontal, BrutalistTheme.Spacing.lg)
+
+            if items.isEmpty {
+                VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.md) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(isFirstRunEmpty ? "START HERE" : "NO ITEMS YET")
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .tracking(1.4)
+                            .foregroundColor(foreground)
+
+                        Text(isFirstRunEmpty ? "One line. Pick stack below. Send." : "Add field below will throw next item into this stack.")
+                            .font(.system(size: 15, weight: .medium, design: .default))
+                            .foregroundColor(secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if isFirstRunEmpty {
+                        VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.sm) {
+                            Label("Buy milk today", systemImage: "arrow.down.left")
+                            Label("Fix sink urgent", systemImage: "arrow.down.left")
+                            Label("Note: gift idea", systemImage: "arrow.down.left")
+                        }
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundColor(foreground)
+                        .padding(BrutalistTheme.Spacing.md)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(foreground.opacity(category.walletUsesLightText ? 0.12 : 0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                }
+                .padding(BrutalistTheme.Spacing.lg)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            WalletStackItemRow(
+                                item: item,
+                                foreground: foreground,
+                                secondary: secondary,
+                                usesLightText: category.walletUsesLightText,
+                                onToggle: { onToggle(item) },
+                                onDelete: { onDelete(item) },
+                                onDetail: { onDetail(item) }
+                            )
+
+                            if item.id != items.last?.id {
+                                Rectangle()
+                                    .fill(foreground.opacity(category.walletUsesLightText ? 0.16 : 0.12))
+                                    .frame(height: 1)
+                                    .padding(.leading, BrutalistTheme.Spacing.lg)
+                            }
+                        }
+                    }
+                    .padding(.bottom, BrutalistTheme.Spacing.xl)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Wallet Stack Item Row
+struct WalletStackItemRow: View {
+    let item: ListItem
+    let foreground: Color
+    let secondary: Color
+    let usesLightText: Bool
+    let onToggle: () -> Void
+    let onDelete: () -> Void
+    let onDetail: () -> Void
+
+    var body: some View {
+        HStack(spacing: BrutalistTheme.Spacing.md) {
+            Button(action: onToggle) {
+                Image(systemName: item.isCompleted ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundColor(foreground)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.isCompleted ? "Mark \(item.title) as incomplete" : "Mark \(item.title) as complete")
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(item.title)
+                    .font(.system(size: 16, weight: .semibold, design: .default))
+                    .foregroundColor(foreground)
+                    .strikethrough(item.isCompleted, color: secondary)
+                    .lineLimit(2)
+
+                HStack(spacing: BrutalistTheme.Spacing.sm) {
+                    if item.priority == .high && !item.isCompleted {
+                        WalletMetaChip(title: "URGENT", foreground: foreground, usesLightText: usesLightText)
+                    }
+
+                    if let expirationDate = item.expirationDate, !item.isCompleted {
+                        WalletMetaChip(
+                            title: expirationText(expirationDate).uppercased(),
+                            foreground: foreground,
+                            usesLightText: usesLightText
+                        )
+                    }
+
+                    if item.agentStatus != .none {
+                        WalletMetaChip(title: item.agentStatus.label.uppercased(), foreground: foreground, usesLightText: usesLightText)
+                    }
+                }
+            }
+
+            Spacer(minLength: BrutalistTheme.Spacing.sm)
+
+            Button(action: onDetail) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(foreground)
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Show details for \(item.title)")
+
+            Button(action: onDelete) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .black))
+                    .foregroundColor(foreground)
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete \(item.title)")
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.vertical, BrutalistTheme.Spacing.md)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onDetail)
+    }
+
+    private func expirationText(_ date: Date) -> String {
+        if Calendar.current.isDateInToday(date) {
+            return "Today"
+        } else if Calendar.current.isDateInTomorrow(date) {
+            return "Tomorrow"
+        } else {
+            return date.formatted(date: .numeric, time: .omitted)
+        }
+    }
+}
+
+struct WalletMetaChip: View {
+    let title: String
+    let foreground: Color
+    let usesLightText: Bool
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 9, weight: .bold, design: .monospaced))
+            .tracking(0.8)
+            .foregroundColor(foreground)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(foreground.opacity(usesLightText ? 0.16 : 0.11))
+            .clipShape(Capsule())
+    }
+}
+
+struct CompletedDrawerRow: View {
+    let item: ListItem
+    let foreground: Color
+    let onToggle: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: BrutalistTheme.Spacing.md) {
+            Button(action: onToggle) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .bold))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Mark \(item.title) as incomplete")
+
+            Text(item.title)
+                .font(.system(size: 14, weight: .semibold, design: .default))
+                .lineLimit(1)
+                .strikethrough()
+
+            Spacer()
+
+            Button(action: onDelete) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .black))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete \(item.title)")
+        }
+        .foregroundColor(foreground)
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.vertical, BrutalistTheme.Spacing.sm)
+    }
+}
+
+extension ListCategory {
+    var walletUsesLightText: Bool {
+        switch self {
+        case .shopping, .todo, .reminder, .household:
+            return true
+        case .note, .grocery:
+            return false
+        }
+    }
+
+    var walletForegroundColor: Color {
+        walletUsesLightText ? .white : BrutalistTheme.ink
+    }
+
+    var cardImageName: String {
+        switch self {
+        case .grocery: return "GroceryCard"
+        case .shopping: return "ShoppingCard"
+        case .household: return "HouseholdCard"
+        case .reminder: return "ReminderCard"
+        case .todo: return "TodoCard"
+        case .note: return "NoteCard"
+        }
+    }
+}
+
+// MARK: - Parsed Item Helper
+struct ParsedItem {
+    var title: String
+    var notes: String = ""
+    var category: ListCategory?
+    var priority: ListPriority = .medium
+    var expirationType: ExpirationType = .none
+    var expirationDate: Date?
+}
+
+struct ThrowPreview: Identifiable {
+    let id = UUID()
+    let title: String
+    let category: ListCategory
+}
+
+@ViewBuilder
+private func realisticCardBackground(for category: ListCategory) -> some View {
+    ZStack {
+        Image(category.cardImageName)
+            .resizable()
+            .scaledToFill()
+            .saturation(category.walletUsesLightText ? 0.82 : 0.92)
+            .contrast(1.08)
+
+        category.brutalistColor
+            .opacity(category.walletUsesLightText ? 0.72 : 0.38)
+            .blendMode(category.walletUsesLightText ? .multiply : .softLight)
+
+        LinearGradient(
+            colors: [
+                Color.black.opacity(category.walletUsesLightText ? 0.54 : 0.05),
+                Color.black.opacity(category.walletUsesLightText ? 0.22 : 0.0),
+                Color.white.opacity(category.walletUsesLightText ? 0.03 : 0.34)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+
+        LinearGradient(
+            colors: [
+                Color.white.opacity(0.30),
+                Color.white.opacity(0.04),
+                Color.clear
+            ],
+            startPoint: .topLeading,
+            endPoint: .center
+        )
+        .blendMode(.screen)
+    }
+}
+
+struct ListItemInputParser {
+    var calendar: Calendar = .current
+    var now: () -> Date = Date.init
+
+    func parse(_ text: String) -> ParsedItem {
         var result = ParsedItem(title: text)
         let lowercased = text.lowercased()
 
@@ -770,66 +1522,19 @@ struct ContentView: View {
             result.priority = .high
         }
 
+        let referenceDate = now()
         if lowercased.contains("today") {
             result.expirationType = .today
-            // Safely handle optional date - fallback to end of current day
-            if let todayEnd = Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: Date()) {
-                result.expirationDate = todayEnd
-            } else {
-                result.expirationDate = Date()
-            }
+            result.expirationDate = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: referenceDate)
+                ?? referenceDate
         } else if lowercased.contains("this week") || lowercased.contains("soon") {
             result.expirationType = .thisWeek
-            // Safely handle optional date - fallback to 7 days from now
-            if let weekFromNow = Calendar.current.date(byAdding: .day, value: 7, to: Date()) {
-                result.expirationDate = weekFromNow
-            } else {
-                result.expirationDate = Date()
-            }
+            result.expirationDate = calendar.date(byAdding: .day, value: 7, to: referenceDate)
+                ?? referenceDate
         }
 
         return result
     }
-
-    private func toggleComplete(_ item: ListItem) {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
-            if item.isCompleted {
-                item.markIncomplete()
-            } else {
-                item.markComplete()
-            }
-        }
-
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.impactOccurred()
-    }
-
-    private func deleteItem(_ item: ListItem) {
-        withAnimation(.easeOut(duration: 0.25)) {
-            modelContext.delete(item)
-        }
-
-        let generator = UINotificationFeedbackGenerator()
-        generator.notificationOccurred(.warning)
-    }
-
-    private func clearCompleted() {
-        withAnimation {
-            for item in completedItems {
-                modelContext.delete(item)
-            }
-        }
-    }
-}
-
-// MARK: - Parsed Item Helper
-struct ParsedItem {
-    var title: String
-    var notes: String = ""
-    var category: ListCategory?
-    var priority: ListPriority = .medium
-    var expirationType: ExpirationType = .none
-    var expirationDate: Date?
 }
 
 // MARK: - Brutalist List Item Row
@@ -869,7 +1574,7 @@ struct BrutalistListItemRow: View {
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(item.isCompleted ? "Mark as incomplete" : "Mark as complete")
+            .accessibilityLabel(item.isCompleted ? "Mark \(item.title) as incomplete" : "Mark \(item.title) as complete")
             .accessibilityHint("Double tap to toggle completion status")
 
             // Content
@@ -945,7 +1650,7 @@ struct BrutalistListItemRow: View {
                     .background(BrutalistTheme.background)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Delete item")
+            .accessibilityLabel("Delete \(item.title)")
             .accessibilityHint("Double tap to remove this item from the list")
         }
         .padding(.horizontal, BrutalistTheme.Spacing.lg)
@@ -1005,57 +1710,232 @@ struct AgentItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Item") {
-                    LabeledContent("Title", value: item.title)
-                    if !item.notes.isEmpty {
-                        LabeledContent("Notes", value: item.notes)
-                    }
-                    LabeledContent("Category", value: item.category.rawValue)
-                    LabeledContent("Priority", value: item.priority.label)
-                }
+        ZStack {
+            BrutalistTheme.background
+                .ignoresSafeArea()
 
-                Section("Agent") {
-                    HStack {
-                        Image(systemName: item.agentStatus.icon)
-                        Text(item.agentStatus.label)
-                    }
-                    if let id = item.agentTaskId {
-                        LabeledContent("Task ID", value: id)
-                            .font(.footnote.monospaced())
-                    }
-                    if let submitted = item.agentSubmittedAt {
-                        LabeledContent("Submitted", value: submitted.formatted(date: .abbreviated, time: .shortened))
-                    }
-                    if let updated = item.agentUpdatedAt {
-                        LabeledContent("Updated", value: updated.formatted(date: .abbreviated, time: .shortened))
-                    }
-                }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.lg) {
+                    detailHeader
+                    itemCard
+                    agentCard
 
-                if let result = item.agentResult, !result.isEmpty {
-                    Section("Result") {
-                        Text(result)
-                            .font(.body.monospaced())
-                            .textSelection(.enabled)
+                    if let result = item.agentResult, !result.isEmpty {
+                        textBlockCard(title: "RESULT", text: result, tone: BrutalistTheme.ink)
                     }
-                }
 
-                if let err = item.agentError, !err.isEmpty {
-                    Section("Error") {
-                        Text(err)
-                            .font(.body.monospaced())
-                            .foregroundColor(.red)
-                            .textSelection(.enabled)
+                    if let err = item.agentError, !err.isEmpty {
+                        textBlockCard(title: "ERROR", text: err, tone: BrutalistTheme.danger)
                     }
                 }
+                .padding(.horizontal, BrutalistTheme.Spacing.md)
+                .padding(.top, BrutalistTheme.Spacing.xl)
+                .padding(.bottom, BrutalistTheme.Spacing.xxl)
             }
-            .navigationTitle("Details")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+        }
+    }
+
+    private var detailHeader: some View {
+        HStack(alignment: .top, spacing: BrutalistTheme.Spacing.md) {
+            Image(systemName: item.category.icon)
+                .font(.system(size: 20, weight: .black))
+                .foregroundColor(item.category.walletForegroundColor)
+                .frame(width: 42, height: 42)
+                .background(item.category.brutalistColor)
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text("ITEM CARD")
+                    .font(.system(size: 11, weight: .black, design: .monospaced))
+                    .tracking(1.6)
+                    .foregroundColor(BrutalistTheme.inkTertiary)
+
+                Text(item.title)
+                    .font(.system(size: 34, weight: .black, design: .default))
+                    .foregroundColor(BrutalistTheme.ink)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
             }
+
+            Spacer()
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(BrutalistTheme.ink.opacity(0.55))
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done")
+        }
+    }
+
+    private var itemCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: BrutalistTheme.Spacing.md) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.category.rawValue)
+                        .font(.system(size: 24, weight: .black, design: .default))
+                        .foregroundColor(item.category.walletForegroundColor)
+
+                    Text(item.priority.label.uppercased())
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .tracking(1.4)
+                        .foregroundColor(item.category.walletForegroundColor.opacity(item.category.walletUsesLightText ? 0.68 : 0.58))
+                }
+
+                Spacer()
+
+                Text("1")
+                    .font(.system(size: 52, weight: .black, design: .default))
+                    .foregroundColor(item.category.walletForegroundColor)
+            }
+            .padding(.horizontal, BrutalistTheme.Spacing.lg)
+            .padding(.top, BrutalistTheme.Spacing.md)
+            .padding(.bottom, BrutalistTheme.Spacing.sm)
+
+            Rectangle()
+                .fill(item.category.walletForegroundColor.opacity(item.category.walletUsesLightText ? 0.18 : 0.14))
+                .frame(height: 1)
+                .padding(.horizontal, BrutalistTheme.Spacing.lg)
+
+            detailRow(label: "TITLE", value: item.title, foreground: item.category.walletForegroundColor)
+
+            if !item.notes.isEmpty {
+                detailRow(label: "NOTES", value: item.notes, foreground: item.category.walletForegroundColor)
+            }
+
+            detailRow(label: "CATEGORY", value: item.category.rawValue, foreground: item.category.walletForegroundColor)
+            detailRow(label: "PRIORITY", value: item.priority.label, foreground: item.category.walletForegroundColor)
+        }
+        .background(item.category.brutalistColor)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.black.opacity(item.category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 10)
+    }
+
+    private var agentCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: BrutalistTheme.Spacing.md) {
+                Image(systemName: item.agentStatus.icon)
+                    .font(.system(size: 17, weight: .black))
+                    .foregroundColor(BrutalistTheme.ink)
+                    .frame(width: 36, height: 36)
+                    .background(agentStatusTint.opacity(0.16))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("AGENT")
+                        .font(.system(size: 10, weight: .black, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(BrutalistTheme.inkTertiary)
+
+                    Text(item.agentStatus.label)
+                        .font(.system(size: 18, weight: .black, design: .default))
+                        .foregroundColor(BrutalistTheme.ink)
+                }
+
+                Spacer()
+            }
+            .padding(BrutalistTheme.Spacing.lg)
+
+            if let id = item.agentTaskId {
+                mutedDetailRow(label: "TASK ID", value: id)
+            }
+
+            if let submitted = item.agentSubmittedAt {
+                mutedDetailRow(label: "SUBMITTED", value: submitted.formatted(date: .abbreviated, time: .shortened))
+            }
+
+            if let updated = item.agentUpdatedAt {
+                mutedDetailRow(label: "UPDATED", value: updated.formatted(date: .abbreviated, time: .shortened))
+            }
+        }
+        .background(BrutalistTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(BrutalistTheme.ink.opacity(0.10), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 7)
+    }
+
+    private func detailRow(label: String, value: String, foreground: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: BrutalistTheme.Spacing.md) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(1.2)
+                .foregroundColor(foreground.opacity(item.category.walletUsesLightText ? 0.62 : 0.54))
+                .frame(width: 74, alignment: .leading)
+
+            Text(value)
+                .font(.system(size: 15, weight: .semibold, design: .default))
+                .foregroundColor(foreground)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.vertical, BrutalistTheme.Spacing.md)
+    }
+
+    private func mutedDetailRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: BrutalistTheme.Spacing.md) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(1.2)
+                .foregroundColor(BrutalistTheme.inkTertiary)
+                .frame(width: 86, alignment: .leading)
+
+            Text(value)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundColor(BrutalistTheme.inkSecondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.lg)
+        .padding(.bottom, BrutalistTheme.Spacing.md)
+    }
+
+    private func textBlockCard(title: String, text: String, tone: Color) -> some View {
+        VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.sm) {
+            Text(title)
+                .font(.system(size: 10, weight: .black, design: .monospaced))
+                .tracking(1.5)
+                .foregroundColor(tone)
+
+            Text(text)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .foregroundColor(BrutalistTheme.ink)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(BrutalistTheme.Spacing.lg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalistTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(tone.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private var agentStatusTint: Color {
+        switch item.agentStatus {
+        case .none: return BrutalistTheme.inkTertiary
+        case .queued: return BrutalistTheme.accentSecondary
+        case .running: return BrutalistTheme.warning
+        case .done: return BrutalistTheme.success
+        case .failed: return BrutalistTheme.danger
+        case .cancelled: return BrutalistTheme.inkTertiary
         }
     }
 }

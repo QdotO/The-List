@@ -17,90 +17,307 @@ struct AgentSettingsView: View {
     @State private var isWolTesting: Bool = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Server") {
-                    TextField("https://my-mac.tailnet.ts.net:8787", text: $settings.serverURL)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
+        ZStack {
+            BrutalistTheme.background
+                .ignoresSafeArea()
 
-                    SecureField("Bearer token", text: $settings.bearerToken)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.lg) {
+                    header
 
-                    Toggle("Enable agent sync", isOn: $settings.enabled)
-                }
+                    statusCard
 
-                Section("Diagnostics") {
-                    Button {
-                        Task { await testConnection() }
-                    } label: {
-                        HStack {
-                            Text("Test connection")
-                            if isTesting { Spacer(); ProgressView() }
+                    settingsSection(
+                        title: "SERVER",
+                        subtitle: "Agent endpoint",
+                        icon: "server.rack",
+                        tint: Color(red: 0.071, green: 0.075, blue: 0.094)
+                    ) {
+                        settingsTextInput(
+                            title: "URL",
+                            placeholder: "https://my-mac.tailnet.ts.net:8787",
+                            text: $settings.serverURL,
+                            keyboard: .URL
+                        )
+
+                        settingsTextInput(
+                            title: "TOKEN",
+                            placeholder: "Bearer token",
+                            text: $settings.bearerToken,
+                            isSecure: true
+                        )
+
+                        Toggle(isOn: $settings.enabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("ENABLE SYNC")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .tracking(1.2)
+                                Text(settings.enabled ? "Agent can process items" : "Local list only")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(BrutalistTheme.inkSecondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        .tint(BrutalistTheme.success)
+                        .padding(.top, BrutalistTheme.Spacing.xs)
+                    }
+
+                    settingsSection(
+                        title: "DIAGNOSTICS",
+                        subtitle: "Connection checks",
+                        icon: "waveform.path.ecg",
+                        tint: Color(red: 0.192, green: 0.341, blue: 0.847)
+                    ) {
+                        agentActionButton(
+                            title: "TEST CONNECTION",
+                            icon: "network",
+                            isLoading: isTesting,
+                            disabled: isTesting || settings.serverURL.isEmpty
+                        ) {
+                            Task { await testConnection() }
+                        }
+
+                        agentActionButton(
+                            title: "TEST AUTH",
+                            icon: "lock.shield",
+                            isLoading: isTesting,
+                            disabled: isTesting || !settings.isConfigured
+                        ) {
+                            Task { await testAuth() }
+                        }
+
+                        if let testMessage {
+                            statusMessage(testMessage, isError: testIsError)
                         }
                     }
-                    .disabled(isTesting || settings.serverURL.isEmpty)
 
-                    Button {
-                        Task { await testAuth() }
-                    } label: {
-                        Text("Test auth")
-                    }
-                    .disabled(isTesting || !settings.isConfigured)
+                    settingsSection(
+                        title: "WAKE",
+                        subtitle: "Optional relay",
+                        icon: "power.circle.fill",
+                        tint: Color(red: 0.788, green: 0.580, blue: 0.180)
+                    ) {
+                        settingsTextInput(
+                            title: "RELAY URL",
+                            placeholder: "https://relay.example.com:9107",
+                            text: $settings.wolRelayURL,
+                            keyboard: .URL
+                        )
 
-                    if let testMessage {
-                        Text(testMessage)
-                            .font(.footnote)
-                            .foregroundColor(testIsError ? .red : .green)
-                    }
-                }
+                        settingsTextInput(
+                            title: "RELAY TOKEN",
+                            placeholder: "Relay Token",
+                            text: $settings.wolRelayToken,
+                            isSecure: true
+                        )
 
-                Section {
-                    Text("Status: \(settings.isConfigured ? "Configured" : "Not configured")")
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
+                        settingsTextInput(
+                            title: "TARGET MAC",
+                            placeholder: "AA:BB:CC:DD:EE:FF",
+                            text: $settings.wolTargetMAC,
+                            capitalization: .characters
+                        )
 
-                Section("Wake-on-LAN (Optional)") {
-                    TextField("https://relay.example.com:9107", text: $settings.wolRelayURL)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
+                        agentActionButton(
+                            title: "TEST WAKE",
+                            icon: "bolt.fill",
+                            isLoading: isWolTesting,
+                            disabled: isWolTesting || !settings.isWolConfigured
+                        ) {
+                            Task { await testWake() }
+                        }
 
-                    SecureField("Relay Token", text: $settings.wolRelayToken)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.never)
-
-                    TextField("AA:BB:CC:DD:EE:FF", text: $settings.wolTargetMAC)
-                        .autocorrectionDisabled(true)
-                        .textInputAutocapitalization(.characters)
-
-                    Button {
-                        Task { await testWake() }
-                    } label: {
-                        HStack {
-                            Text("Test Wake")
-                            if isWolTesting { Spacer(); ProgressView() }
+                        if let wolTestMessage {
+                            statusMessage(wolTestMessage, isError: wolTestIsError)
                         }
                     }
-                    .disabled(isWolTesting || !settings.isWolConfigured)
-
-                    if let wolTestMessage {
-                        Text(wolTestMessage)
-                            .font(.footnote)
-                            .foregroundColor(wolTestIsError ? .red : .green)
-                    }
                 }
-            }
-            .navigationTitle("Agent")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
+                .padding(.horizontal, BrutalistTheme.Spacing.md)
+                .padding(.top, BrutalistTheme.Spacing.xl)
+                .padding(.bottom, BrutalistTheme.Spacing.xxl)
             }
         }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: BrutalistTheme.Spacing.md) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("SETTINGS")
+                    .font(.system(size: 11, weight: .black, design: .monospaced))
+                    .tracking(1.6)
+                    .foregroundColor(BrutalistTheme.inkTertiary)
+
+                Text("Agent")
+                    .font(.system(size: 42, weight: .black, design: .default))
+                    .foregroundColor(BrutalistTheme.ink)
+            }
+
+            Spacer()
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(BrutalistTheme.ink.opacity(0.55))
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done")
+        }
+    }
+
+    private var statusCard: some View {
+        HStack(spacing: BrutalistTheme.Spacing.md) {
+            Image(systemName: settings.isConfigured ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.system(size: 22, weight: .black))
+                .foregroundColor(.white)
+                .frame(width: 42, height: 42)
+                .background(.white.opacity(0.14))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(settings.isConfigured ? "CONFIGURED" : "NOT CONFIGURED")
+                    .font(.system(size: 20, weight: .black, design: .default))
+                    .foregroundColor(.white)
+
+                Text(settings.enabled ? "SYNC ENABLED" : "SYNC DISABLED")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(1.3)
+                    .foregroundColor(.white.opacity(0.64))
+            }
+
+            Spacer()
+        }
+        .padding(BrutalistTheme.Spacing.lg)
+        .background(settings.isConfigured ? Color(red: 0.271, green: 0.722, blue: 0.420) : Color(red: 0.788, green: 0.271, blue: 0.404))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 10)
+    }
+
+    private func settingsSection<Content: View>(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.md) {
+            HStack(spacing: BrutalistTheme.Spacing.md) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .black))
+                    .foregroundColor(tint)
+                    .frame(width: 36, height: 36)
+                    .background(tint.opacity(0.12))
+                    .clipShape(Circle())
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .black, design: .monospaced))
+                        .tracking(1.5)
+                        .foregroundColor(BrutalistTheme.ink)
+
+                    Text(subtitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(BrutalistTheme.inkTertiary)
+                }
+
+                Spacer()
+            }
+
+            content()
+        }
+        .padding(BrutalistTheme.Spacing.lg)
+        .background(BrutalistTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(BrutalistTheme.ink.opacity(0.10), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 14, x: 0, y: 7)
+    }
+
+    @ViewBuilder
+    private func settingsTextInput(
+        title: String,
+        placeholder: String,
+        text: Binding<String>,
+        isSecure: Bool = false,
+        keyboard: UIKeyboardType = .default,
+        capitalization: TextInputAutocapitalization = .never
+    ) -> some View {
+        VStack(alignment: .leading, spacing: BrutalistTheme.Spacing.xs) {
+            Text(title)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(1.2)
+                .foregroundColor(BrutalistTheme.inkTertiary)
+
+            Group {
+                if isSecure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                }
+            }
+            .font(.system(size: 15, weight: .semibold, design: .default))
+            .foregroundColor(BrutalistTheme.ink)
+            .keyboardType(keyboard)
+            .autocorrectionDisabled(true)
+            .textInputAutocapitalization(capitalization)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, BrutalistTheme.Spacing.md)
+            .frame(height: 48)
+            .background(BrutalistTheme.background)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(BrutalistTheme.ink.opacity(0.08), lineWidth: 1)
+            )
+        }
+    }
+
+    private func agentActionButton(
+        title: String,
+        icon: String,
+        isLoading: Bool,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: BrutalistTheme.Spacing.sm) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .black))
+
+                Text(title)
+                    .font(.system(size: 11, weight: .black, design: .monospaced))
+                    .tracking(1.1)
+
+                Spacer()
+
+                if isLoading {
+                    ProgressView()
+                        .tint(BrutalistTheme.ink)
+                }
+            }
+            .foregroundColor(disabled ? BrutalistTheme.inkTertiary : BrutalistTheme.ink)
+            .padding(.horizontal, BrutalistTheme.Spacing.md)
+            .frame(height: 46)
+            .background(disabled ? BrutalistTheme.background.opacity(0.6) : Color(red: 0.788, green: 0.580, blue: 0.180).opacity(0.24))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    private func statusMessage(_ text: String, isError: Bool) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .bold, design: .monospaced))
+            .foregroundColor(isError ? BrutalistTheme.danger : BrutalistTheme.success)
+            .padding(.horizontal, BrutalistTheme.Spacing.md)
+            .padding(.vertical, BrutalistTheme.Spacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background((isError ? BrutalistTheme.danger : BrutalistTheme.success).opacity(0.10))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func makeClient(authorize: Bool) -> AgentClient? {
