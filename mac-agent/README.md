@@ -38,6 +38,16 @@ All `/tasks` endpoints require `Authorization: Bearer <token>`.
 | PATCH  | `/tasks/:id`                   | Update status / result / error (used by handlers).|
 | GET    | `/chief-of-staff/brief`        | Chief-of-Staff summary and browser-action candidates. |
 
+### Sync contract
+
+The iOS app is source of truth for app-facing lifecycle through `appStatus`
+values `active`, `completed`, and `deleted`. The Mac queue keeps execution
+lifecycle in `status` values `queued`, `running`, `done`, `failed`, and
+`cancelled`; it does not use `status = deleted`. If the app mirrors
+`completed` or `deleted` while work is queued or running, the queue row becomes
+`cancelled`, preserving sync history and preventing a late dispatcher result
+from reopening or overwriting the app's state.
+
 ### Task object
 
 ```jsonc
@@ -49,6 +59,7 @@ All `/tasks` endpoints require `Authorization: Bearer <token>`.
   "category": "Grocery",
   "priority": 1,
   "expirationDate": null,
+  "appStatus": "active | completed | deleted | unknown",
   "status": "queued | running | done | failed | cancelled",
   "result": null,
   "error": null,

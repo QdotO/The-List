@@ -46,6 +46,8 @@ type TaskPatchInput = z.infer<typeof patchSchema>;
 type TaskListOptions = {
   since?: string | null;
   sinceId?: string | null;
+  afterId?: string | null;
+  limit?: number | null;
 };
 
 export function rowToDto(r: TaskRow) {
@@ -107,31 +109,45 @@ const updateQueuedClientTaskStmt = db.prepare(`
    WHERE id = @id AND status = 'queued'
 `);
 
-const sinceStmt = db.prepare<[string], TaskRow>(
-  `SELECT * FROM tasks
-    WHERE updated_at >= ?
-    ORDER BY updated_at ASC, id ASC
-    LIMIT 500`
-);
-
-const sinceWithIdStmt = db.prepare<[string, string, string], TaskRow>(
+const sinceStmt = db.prepare<[string, string, string, number], TaskRow>(
   `SELECT * FROM tasks
     WHERE updated_at > ?
        OR (updated_at = ? AND id > ?)
     ORDER BY updated_at ASC, id ASC
-    LIMIT 500`
+    LIMIT ?`
 );
 
-const listAllStmt = db.prepare<[], TaskRow>(
-  `SELECT * FROM tasks ORDER BY updated_at DESC LIMIT 200`
+const listAllStmt = db.prepare<[number], TaskRow>(
+  `SELECT * FROM tasks ORDER BY updated_at ASC, id ASC LIMIT ?`
 );
+
+function parseLimit(value: unknown, defaultValue = 500): number {
+  const raw = Array.isArray(value) ? value[0] : value;
+  const parsed = typeof raw === "string" || typeof raw === "number" ? Number(raw) : NaN;
+  if (!Number.isFinite(parsed)) return defaultValue;
+  return Math.max(1, Math.min(500, Math.trunc(parsed)));
+}
+
+function pageDto(rows: TaskRow[], limit: number) {
+  const last = rows.at(-1);
+  return {
+    tasks: rows.map(rowToDto),
+    nextSince: last?.updated_at ?? null,
+    nextAfterId: last?.id ?? null,
+    hasMore: rows.length === limit,
+  };
+}
+
+export function listTaskPageFromInput(options: TaskListOptions = {}) {
+  const since = options.since ?? null;
+  const cursorId = options.sinceId ?? options.afterId ?? "";
+  const limit = parseLimit(options.limit);
+  const rows = since ? sinceStmt.all(since, since, cursorId, limit) : listAllStmt.all(limit);
+  return pageDto(rows, limit);
+}
 
 export function listTasksFromInput(options: TaskListOptions = {}) {
-  const since = options.since ?? null;
-  const sinceId = options.sinceId ?? null;
-  if (!since) return listAllStmt.all().map(rowToDto);
-  const rows = sinceId ? sinceWithIdStmt.all(since, since, sinceId) : sinceStmt.all(since);
-  return rows.map(rowToDto);
+  return listTaskPageFromInput(options).tasks;
 }
 
 export function createTaskFromInput(data: TaskCreateInput) {
@@ -159,8 +175,8 @@ export function createTaskFromInput(data: TaskCreateInput) {
         updateAppStatusStmt.run(appStatus, now, now, existing.id);
       }
       if (
-        (appStatus === "completed" || appStatus === "deleted") &&
-        existing.status === "queued"
+        appStatus !== "active" &&
+        (existing.status === "queued" || existing.status === "running")
       ) {
         cancelQueuedTaskStmt.run(now, now, existing.id);
       }
@@ -199,7 +215,10 @@ tasksRouter.post("/", (req, res) => {
 tasksRouter.get("/", (req, res) => {
   const since = typeof req.query.since === "string" ? req.query.since : null;
   const sinceId = typeof req.query.sinceId === "string" ? req.query.sinceId : null;
-  res.json({ tasks: listTasksFromInput({ since, sinceId }) });
+  const afterId = typeof req.query.afterId === "string" ? req.query.afterId : null;
+  res.json(
+    listTaskPageFromInput({ since, sinceId, afterId, limit: parseLimit(req.query.limit) })
+  );
 });
 
 tasksRouter.get("/:id", (req, res) => {
@@ -220,7 +239,7 @@ const updateAppStatusStmt = db.prepare<[string, string, string, string]>(
 const cancelQueuedTaskStmt = db.prepare<[string, string, string]>(
   `UPDATE tasks
       SET status = 'cancelled', finished_at = ?, updated_at = ?
-    WHERE id = ? AND status = 'queued'`
+    WHERE id = ? AND status IN ('queued', 'running')`
 );
 
 export function patchTaskFromInput(id: string, data: TaskPatchInput) {
@@ -230,9 +249,9 @@ export function patchTaskFromInput(id: string, data: TaskPatchInput) {
   const now = new Date().toISOString();
   let next: TaskStatus = data.status ?? existing.status;
   if (
-    (data.appStatus === "completed" || data.appStatus === "deleted") &&
-    existing.status === "queued" &&
-    data.status === undefined
+    data.appStatus !== undefined &&
+    data.appStatus !== "active" &&
+    (existing.status === "queued" || existing.status === "running")
   ) {
     next = "cancelled";
   }

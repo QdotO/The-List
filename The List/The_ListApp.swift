@@ -57,6 +57,7 @@ struct The_ListApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(agentSettings)
+                .background(NotificationRegistrationGate())
                 .task {
                     AppDelegate.settings = agentSettings
                     if syncService == nil {
@@ -77,9 +78,30 @@ struct The_ListApp: App {
                         }
                     }
                 }
-                .onAppear { UIApplication.shared.registerForRemoteNotifications() }
         }
         .modelContainer(sharedModelContainer)
+    }
+}
+
+private struct NotificationRegistrationGate: View {
+    @Query(sort: \ListItem.createdAt, order: .forward) private var items: [ListItem]
+
+    private var hasMeaningfulSavedItem: Bool {
+        items.contains { item in
+            !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !item.isDeleted
+        }
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onAppear(perform: requestIfReady)
+            .onChange(of: hasMeaningfulSavedItem) { _, _ in requestIfReady() }
+    }
+
+    private func requestIfReady() {
+        guard hasMeaningfulSavedItem else { return }
+        AppDelegate.requestNotificationsAfterFirstValue()
     }
 }
 
