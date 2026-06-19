@@ -8,6 +8,12 @@
 import SwiftData
 import SwiftUI
 
+private enum WalletCardPrototypeFlags {
+    static var chromeWashEnabled: Bool {
+        !ProcessInfo.processInfo.arguments.contains("-DisableWalletChromeWash")
+    }
+}
+
 // MARK: - Neo-Brutalist Design System
 struct BrutalistTheme {
     // Core Colors - High contrast monochromatic with strategic accent
@@ -1531,37 +1537,42 @@ struct ThrowPreview: Identifiable {
 
 @ViewBuilder
 private func realisticCardBackground(for category: ListCategory) -> some View {
+    let chromeWashEnabled = WalletCardPrototypeFlags.chromeWashEnabled
+
     ZStack {
         Image(category.cardImageName)
             .resizable()
             .scaledToFill()
-            .saturation(category.walletUsesLightText ? 0.82 : 0.92)
-            .contrast(1.08)
+            .saturation(category.walletUsesLightText ? 1.38 : 1.48)
+            .contrast(1.28)
+            .brightness(category.walletUsesLightText ? 0.0 : 0.035)
 
         category.brutalistColor
-            .opacity(category.walletUsesLightText ? 0.72 : 0.38)
-            .blendMode(category.walletUsesLightText ? .multiply : .softLight)
+            .opacity(category.walletUsesLightText ? 0.50 : 0.18)
+            .blendMode(category.walletUsesLightText ? .multiply : .overlay)
 
         LinearGradient(
             colors: [
-                Color.black.opacity(category.walletUsesLightText ? 0.54 : 0.05),
-                Color.black.opacity(category.walletUsesLightText ? 0.22 : 0.0),
-                Color.white.opacity(category.walletUsesLightText ? 0.03 : 0.34)
+                Color.black.opacity(category.walletUsesLightText ? 0.38 : 0.0),
+                Color.black.opacity(category.walletUsesLightText ? 0.10 : 0.0),
+                Color.white.opacity(chromeWashEnabled && !category.walletUsesLightText ? 0.10 : 0.0)
             ],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
 
-        LinearGradient(
-            colors: [
-                Color.white.opacity(0.30),
-                Color.white.opacity(0.04),
-                Color.clear
-            ],
-            startPoint: .topLeading,
-            endPoint: .center
-        )
-        .blendMode(.screen)
+        if chromeWashEnabled {
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(category.walletUsesLightText ? 0.14 : 0.08),
+                    Color.white.opacity(0.0),
+                    Color.clear
+                ],
+                startPoint: .topLeading,
+                endPoint: .center
+            )
+            .blendMode(.screen)
+        }
     }
 }
 
@@ -1569,44 +1580,46 @@ private func realisticCardBackground(for category: ListCategory) -> some View {
 private func walletCardChrome(for category: ListCategory, cornerRadius: CGFloat) -> some View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-    ZStack {
-        LinearGradient(
-            colors: [
-                Color.white.opacity(category.walletUsesLightText ? 0.34 : 0.42),
-                Color.white.opacity(0.05),
-                Color.black.opacity(category.walletUsesLightText ? 0.18 : 0.10)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .blendMode(.softLight)
+    if WalletCardPrototypeFlags.chromeWashEnabled {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(category.walletUsesLightText ? 0.24 : 0.28),
+                    Color.white.opacity(0.025),
+                    Color.black.opacity(category.walletUsesLightText ? 0.18 : 0.10)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .blendMode(.softLight)
 
-        LinearGradient(
-            colors: [
-                Color.white.opacity(0.30),
-                Color.clear,
-                Color.white.opacity(0.10)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .mask(
-            Rectangle()
-                .rotationEffect(.degrees(-18))
-                .offset(x: -70)
-        )
-        .blendMode(.screen)
-
-        shape
-            .strokeBorder(Color.white.opacity(category.walletUsesLightText ? 0.24 : 0.36), lineWidth: 1)
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.18),
+                    Color.clear,
+                    Color.white.opacity(0.06)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .mask(
+                Rectangle()
+                    .rotationEffect(.degrees(-18))
+                    .offset(x: -70)
+            )
             .blendMode(.screen)
 
-        shape
-            .strokeBorder(Color.black.opacity(0.18), lineWidth: 0.6)
-            .offset(y: 0.5)
+            shape
+                .strokeBorder(Color.white.opacity(category.walletUsesLightText ? 0.18 : 0.24), lineWidth: 1)
+                .blendMode(.screen)
+
+            shape
+                .strokeBorder(Color.black.opacity(0.18), lineWidth: 0.6)
+                .offset(y: 0.5)
+        }
+        .clipShape(shape)
+        .allowsHitTesting(false)
     }
-    .clipShape(shape)
-    .allowsHitTesting(false)
 }
 
 struct ListItemInputParser {
