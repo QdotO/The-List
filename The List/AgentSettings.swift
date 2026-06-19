@@ -53,6 +53,7 @@ private enum AgentDefaults {
     static let urlKey = "agent.serverURL"
     static let enabledKey = "agent.enabled"
     static let cursorKey = "agent.lastSyncCursor"
+    static let cursorIdKey = "agent.lastSyncCursorId"
     static let bearerAccount = "bearerToken"
     static let wolRelayURLKey = "wolRelayURL"
     static let wolTargetMACKey = "wolTargetMAC"
@@ -128,6 +129,20 @@ final class AgentSettings: ObservableObject {
                 AgentDefaults.store.set(t, forKey: AgentDefaults.cursorKey)
             } else {
                 AgentDefaults.store.removeObject(forKey: AgentDefaults.cursorKey)
+            }
+        }
+    }
+
+    var lastSyncCursorId: String? {
+        get {
+            let value = AgentDefaults.store.string(forKey: AgentDefaults.cursorIdKey)
+            return value?.isEmpty == false ? value : nil
+        }
+        set {
+            if let newValue, !newValue.isEmpty {
+                AgentDefaults.store.set(newValue, forKey: AgentDefaults.cursorIdKey)
+            } else {
+                AgentDefaults.store.removeObject(forKey: AgentDefaults.cursorIdKey)
             }
         }
     }

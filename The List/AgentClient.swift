@@ -13,6 +13,7 @@ struct AgentTaskCreate: Codable {
     var category: String
     var priority: Int
     var expirationDate: String?
+    var appStatus: String
 }
 
 struct AgentTask: Codable {
@@ -36,10 +37,15 @@ struct AgentTaskList: Codable {
     var tasks: [AgentTask]
 }
 
+struct AgentTaskPatch: Codable {
+    var appStatus: String?
+}
+
 // MARK: - Errors
 enum AgentClientError: Error, LocalizedError {
     case notConfigured
     case invalidURL
+    case invalidItem(String)
     case http(status: Int, body: String?)
     case decoding(Error)
     case transport(Error)
@@ -48,6 +54,7 @@ enum AgentClientError: Error, LocalizedError {
         switch self {
         case .notConfigured: return "Agent server URL or token is not configured."
         case .invalidURL: return "Agent server URL is invalid."
+        case .invalidItem(let message): return "Invalid list item: \(message)"
         case .http(let s, let b): return "HTTP \(s)\(b.map { ": \($0)" } ?? "")"
         case .decoding(let e): return "Decoding error: \(e.localizedDescription)"
         case .transport(let e): return "Network error: \(e.localizedDescription)"
@@ -184,23 +191,44 @@ struct AgentClient {
 
     @MainActor
     func submit(_ item: ListItem) async throws -> AgentTask {
+        let category: ListCategory
+        let priority: ListPriority
+        do {
+            category = try item.requireCategory()
+            priority = try item.requirePriority()
+            _ = try item.requireExpirationType()
+            _ = try item.requireAgentStatus()
+        } catch {
+            throw AgentClientError.invalidItem(error.localizedDescription)
+        }
+
         let payload = AgentTaskCreate(
-            clientId: nil,
+            clientId: item.stableAgentClientId,
             title: item.title,
             notes: item.notes,
-            category: item.category.rawValue,
-            priority: item.priority.rawValue,
-            expirationDate: item.expirationDate.map { AgentJSON.formatDate($0) }
+            category: category.rawValue,
+            priority: priority.rawValue,
+            expirationDate: item.expirationDate.map { AgentJSON.formatDate($0) },
+            appStatus: item.appSyncStatus.rawValue
         )
         let body = try AgentJSON.encoder().encode(payload)
         let req = try request(path: "tasks", method: "POST", body: body)
         return try await send(req, as: AgentTask.self)
     }
 
-    func fetchUpdates(since: Date?) async throws -> [AgentTask] {
+    func updateAppStatus(taskId: String, appStatus: String) async throws -> AgentTask {
+        let body = try AgentJSON.encoder().encode(AgentTaskPatch(appStatus: appStatus))
+        let req = try request(path: "tasks/\(taskId)", method: "PATCH", body: body)
+        return try await send(req, as: AgentTask.self)
+    }
+
+    func fetchUpdates(since: Date?, sinceId: String? = nil) async throws -> [AgentTask] {
         var query: [URLQueryItem] = []
         if let since {
             query.append(URLQueryItem(name: "since", value: AgentJSON.formatDate(since)))
+            if let sinceId, !sinceId.isEmpty {
+                query.append(URLQueryItem(name: "sinceId", value: sinceId))
+            }
         }
         let req = try request(path: "tasks", query: query)
         let list = try await send(req, as: AgentTaskList.self)
@@ -279,5 +307,12 @@ struct AgentClient {
 extension AgentStatus {
     init(server: String) {
         self = AgentStatus(rawValue: server) ?? .none
+    }
+
+    static func validated(server rawValue: String) throws -> AgentStatus {
+        guard let status = AgentStatus(rawValue: rawValue) else {
+            throw ListItemValidationError.invalidAgentStatus(rawValue)
+        }
+        return status
     }
 }

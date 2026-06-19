@@ -40,15 +40,15 @@ enum ListCategory: String, Codable, CaseIterable {
         }
     }
 
-    // Brutalist design colors - more muted, sophisticated palette
+    // Curated Deck palette - bold, less default, with clearer value rhythm.
     var brutalistColor: Color {
         switch self {
-        case .shopping: return Color(red: 0.38, green: 0.22, blue: 0.85)  // Purple
-        case .todo: return Color(red: 0.08, green: 0.08, blue: 0.1)  // Deep charcoal
-        case .note: return Color(red: 0.85, green: 0.55, blue: 0.15)  // Amber
-        case .reminder: return Color(red: 0.92, green: 0.28, blue: 0.28)  // Red
-        case .household: return Color(red: 0.15, green: 0.55, blue: 0.55)  // Teal
-        case .grocery: return Color(red: 0.18, green: 0.72, blue: 0.45)  // Green
+        case .shopping: return Color(red: 0.192, green: 0.341, blue: 0.847)  // Cobalt
+        case .todo: return Color(red: 0.071, green: 0.075, blue: 0.094)  // Ink
+        case .note: return Color(red: 0.788, green: 0.580, blue: 0.180)  // Ochre paper
+        case .reminder: return Color(red: 0.788, green: 0.271, blue: 0.404)  // Berry
+        case .household: return Color(red: 0.145, green: 0.427, blue: 0.482)  // Petrol
+        case .grocery: return Color(red: 0.271, green: 0.722, blue: 0.420)  // Basil
         }
     }
 }
@@ -108,6 +108,28 @@ enum AgentStatus: String, Codable, CaseIterable {
     }
 }
 
+enum AgentAppStatus: String, Codable {
+    case active
+    case completed
+    case deleted
+}
+
+enum ListItemValidationError: Error, Equatable, LocalizedError {
+    case invalidCategory(String)
+    case invalidPriority(Int)
+    case invalidExpirationType(String)
+    case invalidAgentStatus(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidCategory(let raw): return "Invalid category: \(raw)"
+        case .invalidPriority(let raw): return "Invalid priority: \(raw)"
+        case .invalidExpirationType(let raw): return "Invalid expiration type: \(raw)"
+        case .invalidAgentStatus(let raw): return "Invalid agent status: \(raw)"
+        }
+    }
+}
+
 // MARK: - ListItem Model
 @Model
 final class ListItem {
@@ -120,14 +142,17 @@ final class ListItem {
     var isCompleted: Bool
     var createdAt: Date
     var completedAt: Date?
+    var deletedAt: Date?
 
     // Agent integration fields (added with lightweight migration; all optional/defaulted)
+    var agentClientId: String?
     var agentTaskId: String?
     var agentStatusRaw: String = AgentStatus.none.rawValue
     var agentResult: String?
     var agentError: String?
     var agentSubmittedAt: Date?
     var agentUpdatedAt: Date?
+    var agentMirroredAppStatusRaw: String?
 
     var category: ListCategory {
         get { ListCategory(rawValue: categoryRaw) ?? .todo }
@@ -147,6 +172,39 @@ final class ListItem {
     var agentStatus: AgentStatus {
         get { AgentStatus(rawValue: agentStatusRaw) ?? .none }
         set { agentStatusRaw = newValue.rawValue }
+    }
+
+    var isDeleted: Bool {
+        deletedAt != nil
+    }
+
+    var appSyncStatus: AgentAppStatus {
+        if isDeleted { return .deleted }
+        return isCompleted ? .completed : .active
+    }
+
+    var stableAgentClientId: String {
+        if let agentClientId, !agentClientId.isEmpty {
+            return agentClientId
+        }
+        let newId = UUID().uuidString
+        agentClientId = newId
+        return newId
+    }
+
+    @discardableResult
+    func ensureStableAgentClientId() -> String {
+        stableAgentClientId
+    }
+
+    func resetAgentTaskForReopen() {
+        agentTaskId = nil
+        agentStatus = .none
+        agentResult = nil
+        agentError = nil
+        agentSubmittedAt = nil
+        agentUpdatedAt = nil
+        agentMirroredAppStatusRaw = nil
     }
 
     var isExpired: Bool {
@@ -186,12 +244,15 @@ final class ListItem {
         self.isCompleted = false
         self.createdAt = Date()
         self.completedAt = nil
+        self.deletedAt = nil
+        self.agentClientId = UUID().uuidString
         self.agentTaskId = nil
         self.agentStatusRaw = AgentStatus.none.rawValue
         self.agentResult = nil
         self.agentError = nil
         self.agentSubmittedAt = nil
         self.agentUpdatedAt = nil
+        self.agentMirroredAppStatusRaw = nil
     }
 
     func markComplete() {
@@ -202,5 +263,54 @@ final class ListItem {
     func markIncomplete() {
         isCompleted = false
         completedAt = nil
+    }
+
+    func markDeleted() {
+        deletedAt = deletedAt ?? Date()
+    }
+
+    func requireCategory() throws -> ListCategory {
+        guard let category = ListCategory(rawValue: categoryRaw) else {
+            throw ListItemValidationError.invalidCategory(categoryRaw)
+        }
+        return category
+    }
+
+    func requirePriority() throws -> ListPriority {
+        guard let priority = ListPriority(rawValue: priorityRaw) else {
+            throw ListItemValidationError.invalidPriority(priorityRaw)
+        }
+        return priority
+    }
+
+    func requireExpirationType() throws -> ExpirationType {
+        guard let expirationType = ExpirationType(rawValue: expirationTypeRaw) else {
+            throw ListItemValidationError.invalidExpirationType(expirationTypeRaw)
+        }
+        return expirationType
+    }
+
+    func requireAgentStatus() throws -> AgentStatus {
+        guard let agentStatus = AgentStatus(rawValue: agentStatusRaw) else {
+            throw ListItemValidationError.invalidAgentStatus(agentStatusRaw)
+        }
+        return agentStatus
+    }
+
+    func validationIssues() -> [ListItemValidationError] {
+        var issues: [ListItemValidationError] = []
+        if ListCategory(rawValue: categoryRaw) == nil {
+            issues.append(.invalidCategory(categoryRaw))
+        }
+        if ListPriority(rawValue: priorityRaw) == nil {
+            issues.append(.invalidPriority(priorityRaw))
+        }
+        if ExpirationType(rawValue: expirationTypeRaw) == nil {
+            issues.append(.invalidExpirationType(expirationTypeRaw))
+        }
+        if AgentStatus(rawValue: agentStatusRaw) == nil {
+            issues.append(.invalidAgentStatus(agentStatusRaw))
+        }
+        return issues
     }
 }

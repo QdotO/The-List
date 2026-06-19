@@ -21,14 +21,21 @@ struct The_ListApp: App {
 
         let appGroupID = "group.com.quincy.shared"
 
-        // Attempt to store SwiftData backing store in the shared App Group container
-        let sharedStoreURL = FileManager.default
+        let fileManager = FileManager.default
+
+        // Store SwiftData backing store in the shared App Group container.
+        let sharedStoreURL = fileManager
             .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
             .appendingPathComponent("SwiftData", isDirectory: true)
 
         let modelConfiguration: ModelConfiguration
 
         if let sharedStoreURL {
+            SwiftDataStoreMigrator.copyFirstExistingStoreIfNeeded(
+                from: SwiftDataStoreMigrator.defaultStoreCandidates(fileManager: fileManager),
+                to: sharedStoreURL,
+                fileManager: fileManager
+            )
             modelConfiguration = ModelConfiguration(schema: schema, url: sharedStoreURL)
         } else {
             // Fallback: use default app sandbox storage if App Group URL is unavailable
@@ -73,5 +80,61 @@ struct The_ListApp: App {
                 .onAppear { UIApplication.shared.registerForRemoteNotifications() }
         }
         .modelContainer(sharedModelContainer)
+    }
+}
+
+enum SwiftDataStoreMigrator {
+    static func defaultStoreCandidates(fileManager: FileManager = .default) -> [URL] {
+        guard let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return []
+        }
+
+        return [
+            applicationSupport.appendingPathComponent("default.store"),
+            applicationSupport.appendingPathComponent("The List.store"),
+            applicationSupport.appendingPathComponent("The_List.store"),
+            applicationSupport.appendingPathComponent("SwiftData"),
+        ]
+    }
+
+    static func copyFirstExistingStoreIfNeeded(
+        from candidates: [URL],
+        to destination: URL,
+        fileManager: FileManager = .default
+    ) {
+        guard !storeExists(at: destination, fileManager: fileManager) else { return }
+        guard let source = candidates.first(where: { storeExists(at: $0, fileManager: fileManager) }) else { return }
+
+        do {
+            let parent = destination.deletingLastPathComponent()
+            try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
+
+            for (sourceURL, destinationURL) in storeFilePairs(from: source, to: destination) {
+                guard fileManager.fileExists(atPath: sourceURL.path),
+                      !fileManager.fileExists(atPath: destinationURL.path)
+                else {
+                    continue
+                }
+                try fileManager.copyItem(at: sourceURL, to: destinationURL)
+            }
+        } catch {
+            print("[SwiftData] App Group store migration skipped: \(error)")
+        }
+    }
+
+    static func storeExists(at url: URL, fileManager: FileManager = .default) -> Bool {
+        storeFileURLs(for: url).contains { fileManager.fileExists(atPath: $0.path) }
+    }
+
+    static func storeFilePairs(from source: URL, to destination: URL) -> [(URL, URL)] {
+        zip(storeFileURLs(for: source), storeFileURLs(for: destination)).map { ($0, $1) }
+    }
+
+    private static func storeFileURLs(for url: URL) -> [URL] {
+        [
+            url,
+            URL(fileURLWithPath: url.path + "-wal"),
+            URL(fileURLWithPath: url.path + "-shm"),
+        ]
     }
 }
