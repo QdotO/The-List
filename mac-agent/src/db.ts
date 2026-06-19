@@ -18,6 +18,8 @@ db.exec(`
     category        TEXT NOT NULL,
     priority        INTEGER NOT NULL DEFAULT 1,
     expiration_date TEXT,
+    app_status      TEXT NOT NULL DEFAULT 'unknown',
+    app_updated_at  TEXT,
     status          TEXT NOT NULL DEFAULT 'queued',
     result          TEXT,
     error           TEXT,
@@ -39,6 +41,17 @@ db.exec(`
   );
 `);
 
+const taskColumns = new Set(
+  db.prepare<[], { name: string }>(`PRAGMA table_info(tasks)`).all().map((row) => row.name)
+);
+if (!taskColumns.has("app_status")) {
+  db.exec(`ALTER TABLE tasks ADD COLUMN app_status TEXT NOT NULL DEFAULT 'unknown'`);
+}
+if (!taskColumns.has("app_updated_at")) {
+  db.exec(`ALTER TABLE tasks ADD COLUMN app_updated_at TEXT`);
+}
+db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_app_status ON tasks(app_status)`);
+
 export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
 export interface TaskRow {
@@ -49,6 +62,8 @@ export interface TaskRow {
   category: string;
   priority: number;
   expiration_date: string | null;
+  app_status: "active" | "completed" | "deleted" | "unknown";
+  app_updated_at: string | null;
   status: TaskStatus;
   result: string | null;
   error: string | null;
