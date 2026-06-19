@@ -201,6 +201,7 @@ struct ContentView: View {
                         }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(!showingCategoryPicker)
 
                 if showingCategoryPicker {
                     categoryPickerOverlay
@@ -438,60 +439,69 @@ struct ContentView: View {
         let secondary = foreground.opacity(category.walletUsesLightText ? 0.68 : 0.58)
         let isSelected = selectedCategory == category
 
-        return Button {
+        return HStack(spacing: BrutalistTheme.Spacing.md) {
+            Image(systemName: category.icon)
+                .font(.system(size: 17, weight: .black))
+                .foregroundColor(foreground)
+                .frame(width: 34, height: 34)
+                .background(foreground.opacity(category.walletUsesLightText ? 0.16 : 0.11))
+                .clipShape(Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(category.rawValue)
+                    .font(.system(size: 18, weight: .black, design: .default))
+                    .foregroundColor(foreground)
+
+                Text(categoryItems.isEmpty ? "EMPTY STACK" : "\(categoryItems.count) ACTIVE")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(1.2)
+                    .foregroundColor(secondary)
+            }
+
+            Spacer(minLength: BrutalistTheme.Spacing.sm)
+
+            Text("\(categoryItems.count)")
+                .font(.system(size: 34, weight: .black, design: .default))
+                .foregroundColor(foreground)
+                .minimumScaleFactor(0.75)
+
+            if isSelected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundColor(foreground)
+                    .padding(.leading, 2)
+            }
+        }
+        .padding(.horizontal, BrutalistTheme.Spacing.md)
+        .frame(maxWidth: .infinity)
+        .frame(height: 62)
+        .background(realisticCardBackground(for: category))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(walletCardChrome(for: category, cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.black.opacity(category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 14 : 8, x: 0, y: isSelected ? 8 : 4)
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onTapGesture {
             withAnimation(stackAnimation) {
                 selectedCategory = category
                 expandedCategory = category
                 showingCategoryPicker = false
             }
-        } label: {
-            HStack(spacing: BrutalistTheme.Spacing.md) {
-                Image(systemName: category.icon)
-                    .font(.system(size: 17, weight: .black))
-                    .foregroundColor(foreground)
-                    .frame(width: 34, height: 34)
-                    .background(foreground.opacity(category.walletUsesLightText ? 0.16 : 0.11))
-                    .clipShape(Circle())
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(category.rawValue)
-                        .font(.system(size: 18, weight: .black, design: .default))
-                        .foregroundColor(foreground)
-
-                    Text(categoryItems.isEmpty ? "EMPTY STACK" : "\(categoryItems.count) ACTIVE")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .tracking(1.2)
-                        .foregroundColor(secondary)
-                }
-
-                Spacer(minLength: BrutalistTheme.Spacing.sm)
-
-                Text("\(categoryItems.count)")
-                    .font(.system(size: 34, weight: .black, design: .default))
-                    .foregroundColor(foreground)
-                    .minimumScaleFactor(0.75)
-
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(foreground)
-                        .padding(.leading, 2)
-                }
-            }
-            .padding(.horizontal, BrutalistTheme.Spacing.md)
-            .frame(height: 62)
-            .background(realisticCardBackground(for: category))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(walletCardChrome(for: category, cornerRadius: 18))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(Color.black.opacity(category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
-            )
-            .shadow(color: Color.black.opacity(isSelected ? 0.18 : 0.10), radius: isSelected ? 14 : 8, x: 0, y: isSelected ? 8 : 4)
         }
-        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(category.rawValue), \(categoryItems.count) active")
+        .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .accessibilityAction {
+            withAnimation(stackAnimation) {
+                selectedCategory = category
+                expandedCategory = category
+                showingCategoryPicker = false
+            }
+        }
     }
 
     // MARK: - Helper Functions
@@ -761,6 +771,7 @@ struct WalletStackView: View {
                         onDetail: onDetail
                     )
                     .frame(height: cardHeight)
+                    .accessibilityHidden(selectedIndex == nil)
                     .offset(
                         y: stackOffset(
                             index: index,
@@ -775,6 +786,19 @@ struct WalletStackView: View {
                     .opacity(didRevealStacks ? 1 : (reduceMotion ? 1 : 0))
                     .animation(stackRevealAnimation(index: index, count: categories.count), value: didRevealStacks)
                     .zIndex(stackZIndex(index: index, selectedIndex: selectedIndex))
+                }
+
+                if selectedIndex == nil {
+                    ForEach(Array(categories.enumerated()), id: \.element) { index, category in
+                        collapsedCategoryHitTarget(
+                            category: category,
+                            index: index,
+                            categories: categories,
+                            containerHeight: proxy.size.height,
+                            collapsedHeight: collapsedHeight
+                        )
+                        .zIndex(1_000 + Double(index))
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -836,6 +860,77 @@ struct WalletStackView: View {
     private func stackRevealOffset(index: Int) -> CGFloat {
         guard !didRevealStacks, !reduceMotion else { return 0 }
         return CGFloat(ListCategory.allCases.count - index) * 32 + 170
+    }
+
+    private func collapsedCardTop(
+        index: Int,
+        categoryCount: Int,
+        containerHeight: CGFloat,
+        collapsedHeight: CGFloat
+    ) -> CGFloat {
+        let maxDepth = CGFloat(max(categoryCount - 1, 1))
+        let topInset: CGFloat = 8
+        let bottomInset: CGFloat = 8
+        let availableTravel = max(0, containerHeight - collapsedHeight - topInset - bottomInset)
+        let deckReveal = availableTravel / maxDepth
+        return topInset + CGFloat(index) * deckReveal
+    }
+
+    private func collapsedHitFrame(
+        index: Int,
+        categoryCount: Int,
+        containerHeight: CGFloat,
+        collapsedHeight: CGFloat
+    ) -> (top: CGFloat, height: CGFloat) {
+        let currentTop = collapsedCardTop(
+            index: index,
+            categoryCount: categoryCount,
+            containerHeight: containerHeight,
+            collapsedHeight: collapsedHeight
+        )
+        let nextTop = index < categoryCount - 1
+            ? collapsedCardTop(
+                index: index + 1,
+                categoryCount: categoryCount,
+                containerHeight: containerHeight,
+                collapsedHeight: collapsedHeight
+            )
+            : min(containerHeight, currentTop + collapsedHeight)
+        let top = max(0, currentTop - 6)
+        let bottom = min(containerHeight, nextTop + 6)
+        return (top, max(60, bottom - top))
+    }
+
+    private func collapsedCategoryHitTarget(
+        category: ListCategory,
+        index: Int,
+        categories: [ListCategory],
+        containerHeight: CGFloat,
+        collapsedHeight: CGFloat
+    ) -> some View {
+        let frame = collapsedHitFrame(
+            index: index,
+            categoryCount: categories.count,
+            containerHeight: containerHeight,
+            collapsedHeight: collapsedHeight
+        )
+
+        return Rectangle()
+            .fill(Color.black.opacity(0.001))
+            .frame(maxWidth: .infinity)
+            .frame(height: frame.height)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onSelectCategory(category)
+            }
+            .offset(y: frame.top + frame.height - containerHeight)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(category.rawValue), \(groupedActiveItems[category]?.count ?? 0) active")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Double tap to expand")
+            .accessibilityAction {
+                onSelectCategory(category)
+            }
     }
 
     private func stackRevealAnimation(index: Int, count: Int) -> Animation {
