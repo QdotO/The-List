@@ -135,6 +135,7 @@ struct ContentView: View {
     @State private var completedItemCount = 0
     @State private var throwPreview: ThrowPreview?
     @State private var throwPreviewIsFlying = false
+    @State private var ambientPhase = false
     @FocusState private var isInputFocused: Bool
 
     init() {
@@ -176,12 +177,15 @@ struct ContentView: View {
                         expandedCategory: expandedCategory,
                         didRevealStacks: didRevealStacks,
                         reduceMotion: reduceMotion,
+                        ambientPhase: ambientPhase,
                         onSelectCategory: selectCategory,
                         onCategoryDrag: handleCategoryDrag,
                         onToggle: toggleComplete,
                         onDelete: deleteItem,
                         onDetail: { detailItem = $0 }
                     )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .layoutPriority(1)
                         .padding(.horizontal, BrutalistTheme.Spacing.md)
                         .padding(.bottom, BrutalistTheme.Spacing.sm)
                         .offset(y: 0)
@@ -190,6 +194,7 @@ struct ContentView: View {
                             isInputFocused = false
                         }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 if showingCategoryPicker {
                     categoryPickerOverlay
@@ -221,6 +226,7 @@ struct ContentView: View {
             seedSelectedCategory()
             refreshCompletedSummary()
             startStackReveal()
+            startAmbientMotion()
         }
         .onChange(of: completedItems.count) { _, _ in
             refreshCompletedSummary()
@@ -286,6 +292,7 @@ struct ContentView: View {
         .frame(width: 154, height: 46, alignment: .leading)
         .background(realisticCardBackground(for: preview.category))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(walletCardChrome(for: preview.category, cornerRadius: 16))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.white.opacity(preview.category.walletUsesLightText ? 0.22 : 0.34), lineWidth: 1)
@@ -469,6 +476,7 @@ struct ContentView: View {
             .frame(height: 62)
             .background(realisticCardBackground(for: category))
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(walletCardChrome(for: category, cornerRadius: 18))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(Color.black.opacity(category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
@@ -601,6 +609,14 @@ struct ContentView: View {
         }
     }
 
+    private func startAmbientMotion() {
+        guard !reduceMotion, !ambientPhase else { return }
+
+        withAnimation(.easeInOut(duration: 5.8).repeatForever(autoreverses: true)) {
+            ambientPhase = true
+        }
+    }
+
     private func launchThrowPreview(title: String, category: ListCategory) {
         guard !reduceMotion else { return }
 
@@ -651,8 +667,13 @@ struct ContentView: View {
         reveal: CGFloat
     ) -> CGFloat {
         guard let selectedIndex else {
-            let visibleDepth = min(CGFloat(ListCategory.allCases.count - 1 - index), 3)
-            return -visibleDepth * reveal
+            let maxDepth = CGFloat(max(ListCategory.allCases.count - 1, 1))
+            let topInset: CGFloat = 8
+            let bottomInset: CGFloat = 8
+            let availableTravel = max(0, containerHeight - collapsedHeight - topInset - bottomInset)
+            let deckReveal = availableTravel / maxDepth
+            let cardTop = topInset + CGFloat(index) * deckReveal
+            return cardTop + collapsedHeight - containerHeight
         }
 
         let expandedTop: CGFloat = 24
@@ -697,6 +718,7 @@ struct WalletStackView: View {
     let expandedCategory: ListCategory?
     let didRevealStacks: Bool
     let reduceMotion: Bool
+    let ambientPhase: Bool
     let onSelectCategory: (ListCategory) -> Void
     let onCategoryDrag: (ListCategory, DragGesture.Value) -> Void
     let onToggle: (ListItem) -> Void
@@ -708,7 +730,7 @@ struct WalletStackView: View {
             let categories = ListCategory.allCases
             let reveal: CGFloat = 66
             let collapsedHeight: CGFloat = 132
-            let expandedHeight = max(430, min(proxy.size.height * 0.70, proxy.size.height - 58))
+            let expandedHeight = max(430, proxy.size.height - 18)
             let selectedIndex = expandedCategory.flatMap { categories.firstIndex(of: $0) }
 
             ZStack(alignment: .bottom) {
@@ -723,6 +745,9 @@ struct WalletStackView: View {
                         isFirstRunEmpty: activeItems.isEmpty,
                         isExpanded: isExpanded,
                         isDimmed: expandedCategory != nil && !isExpanded,
+                        stackIndex: index,
+                        ambientPhase: ambientPhase,
+                        reduceMotion: reduceMotion,
                         onHeaderTap: { onSelectCategory(category) },
                         onHeaderDrag: { onCategoryDrag(category, $0) },
                         onToggle: onToggle,
@@ -759,8 +784,13 @@ struct WalletStackView: View {
         reveal: CGFloat
     ) -> CGFloat {
         guard let selectedIndex else {
-            let visibleDepth = min(CGFloat(ListCategory.allCases.count - 1 - index), 3)
-            return -visibleDepth * reveal
+            let maxDepth = CGFloat(max(ListCategory.allCases.count - 1, 1))
+            let topInset: CGFloat = 8
+            let bottomInset: CGFloat = 8
+            let availableTravel = max(0, containerHeight - collapsedHeight - topInset - bottomInset)
+            let deckReveal = availableTravel / maxDepth
+            let cardTop = topInset + CGFloat(index) * deckReveal
+            return cardTop + collapsedHeight - containerHeight
         }
 
         let expandedTop: CGFloat = 24
@@ -860,7 +890,7 @@ struct CompletedDrawer: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: showCompletedItems ? 300 : 84, alignment: .top)
-        .background(background)
+        .background(completedDrawerFinish)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -877,6 +907,32 @@ struct CompletedDrawer: View {
                     }
                 }
         )
+    }
+
+    private var completedDrawerFinish: some View {
+        ZStack {
+            background
+
+            LinearGradient(
+                colors: [
+                    foreground.opacity(0.16),
+                    Color.clear,
+                    Color.black.opacity(0.18)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            LinearGradient(
+                colors: [
+                    Color.white.opacity(0.18),
+                    Color.clear
+                ],
+                startPoint: .top,
+                endPoint: .center
+            )
+            .blendMode(.screen)
+        }
     }
 
     private var drawerHeader: some View {
@@ -1010,8 +1066,9 @@ struct AddItemBar: View {
                 .foregroundColor(secondaryForeground)
             }
             .frame(width: 70, height: 62)
-            .background(selectedCategory.brutalistColor)
+            .background(realisticCardBackground(for: selectedCategory))
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(walletCardChrome(for: selectedCategory, cornerRadius: 18))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .stroke(Color.black.opacity(selectedCategory.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
@@ -1069,8 +1126,19 @@ struct AddItemBar: View {
                 .font(.system(size: 17, weight: .black))
                 .foregroundColor(hasInput ? foreground : BrutalistTheme.inkTertiary)
                 .frame(width: 54, height: 62)
-                .background(hasInput ? selectedCategory.brutalistColor : BrutalistTheme.ink.opacity(0.06))
+                .background {
+                    if hasInput {
+                        realisticCardBackground(for: selectedCategory)
+                    } else {
+                        BrutalistTheme.ink.opacity(0.06)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    if hasInput {
+                        walletCardChrome(for: selectedCategory, cornerRadius: 18)
+                    }
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .stroke(Color.black.opacity(hasInput ? 0.10 : 0.06), lineWidth: 1)
@@ -1091,6 +1159,9 @@ struct WalletCategoryCard: View {
     let isFirstRunEmpty: Bool
     let isExpanded: Bool
     let isDimmed: Bool
+    let stackIndex: Int
+    let ambientPhase: Bool
+    let reduceMotion: Bool
     var onHeaderTap: () -> Void = {}
     var onHeaderDrag: (DragGesture.Value) -> Void = { _ in }
     let onToggle: (ListItem) -> Void
@@ -1122,12 +1193,26 @@ struct WalletCategoryCard: View {
         .frame(maxWidth: .infinity)
         .background(realisticCardBackground(for: category))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(walletCardChrome(for: category, cornerRadius: 22))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(Color.black.opacity(category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(isExpanded ? 0.16 : 0.11), radius: isExpanded ? 22 : 12, x: 0, y: isExpanded ? 12 : 6)
+        .shadow(color: Color.black.opacity(isExpanded ? 0.24 : 0.15), radius: isExpanded ? 28 : 15, x: 0, y: isExpanded ? 16 : 8)
+        .shadow(color: category.brutalistColor.opacity(isExpanded ? 0.18 : 0.10), radius: isExpanded ? 18 : 10, x: 0, y: 8)
+        .rotation3DEffect(
+            .degrees(ambientTiltDegrees),
+            axis: (x: 1, y: -0.16, z: 0),
+            anchor: .bottom,
+            perspective: 0.78
+        )
         .opacity(isDimmed ? 0.86 : 1)
+    }
+
+    private var ambientTiltDegrees: Double {
+        guard !reduceMotion, !isExpanded else { return 0 }
+        let base = Double(stackIndex) * 0.16
+        return ambientPhase ? 0.75 + base : -0.45 + base
     }
 
     private var header: some View {
@@ -1480,6 +1565,50 @@ private func realisticCardBackground(for category: ListCategory) -> some View {
     }
 }
 
+@ViewBuilder
+private func walletCardChrome(for category: ListCategory, cornerRadius: CGFloat) -> some View {
+    let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+    ZStack {
+        LinearGradient(
+            colors: [
+                Color.white.opacity(category.walletUsesLightText ? 0.34 : 0.42),
+                Color.white.opacity(0.05),
+                Color.black.opacity(category.walletUsesLightText ? 0.18 : 0.10)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .blendMode(.softLight)
+
+        LinearGradient(
+            colors: [
+                Color.white.opacity(0.30),
+                Color.clear,
+                Color.white.opacity(0.10)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .mask(
+            Rectangle()
+                .rotationEffect(.degrees(-18))
+                .offset(x: -70)
+        )
+        .blendMode(.screen)
+
+        shape
+            .strokeBorder(Color.white.opacity(category.walletUsesLightText ? 0.24 : 0.36), lineWidth: 1)
+            .blendMode(.screen)
+
+        shape
+            .strokeBorder(Color.black.opacity(0.18), lineWidth: 0.6)
+            .offset(y: 0.5)
+    }
+    .clipShape(shape)
+    .allowsHitTesting(false)
+}
+
 struct ListItemInputParser {
     var calendar: Calendar = .current
     var now: () -> Date = Date.init
@@ -1741,7 +1870,7 @@ struct AgentItemDetailView: View {
                 .font(.system(size: 20, weight: .black))
                 .foregroundColor(item.category.walletForegroundColor)
                 .frame(width: 42, height: 42)
-                .background(item.category.brutalistColor)
+                .background(realisticCardBackground(for: item.category))
                 .clipShape(Circle())
 
             VStack(alignment: .leading, spacing: 5) {
@@ -1810,13 +1939,14 @@ struct AgentItemDetailView: View {
             detailRow(label: "CATEGORY", value: item.category.rawValue, foreground: item.category.walletForegroundColor)
             detailRow(label: "PRIORITY", value: item.priority.label, foreground: item.category.walletForegroundColor)
         }
-        .background(item.category.brutalistColor)
+        .background(realisticCardBackground(for: item.category))
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(walletCardChrome(for: item.category, cornerRadius: 22))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(Color.black.opacity(item.category.walletUsesLightText ? 0.16 : 0.08), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 10)
+        .shadow(color: Color.black.opacity(0.20), radius: 24, x: 0, y: 12)
     }
 
     private var agentCard: some View {
